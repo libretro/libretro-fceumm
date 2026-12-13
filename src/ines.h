@@ -44,6 +44,7 @@ extern uint8_t *trainerpoo;
 extern uint8_t *ROM;
 extern uint8_t *VROM;
 extern uint8_t *MiscROM;
+extern uint8_t *ExtraNTARAM;
 extern uint32_t ROM_size;		/* prg size in 16K chunks */
 extern uint32_t VROM_size;	/* chr size in 8K chunks */
 extern uint32_t MiscROM_size;
