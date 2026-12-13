@@ -4053,7 +4053,8 @@ bool retro_load_game(const struct retro_game_info *info)
    };
 
    size_t desc_base = 64;
-   struct retro_memory_descriptor descs[64 + 4];
+   /* Off the stack: over 4 KiB, and the frontend copies the map it is given. */
+   static struct retro_memory_descriptor descs[64 + 5];
    struct retro_memory_map        mmaps;
 
    struct retro_game_info_ext *info_ext = NULL;
@@ -4419,6 +4420,21 @@ bool retro_load_game(const struct retro_game_info *info)
    descs[i].len = 0x0800;
    descs[i].addrspace="NTARAM";
    i++;
+   /* A four-screen cartridge holds name tables 2 and 3 in its own 2 KiB,
+    * mapped right after NTARAM so that the four name tables read in order.
+    */
+   if (ExtraNTARAM)
+   {
+      descs[i].flags = 0;
+      descs[i].ptr = ExtraNTARAM;
+      descs[i].offset = 0;
+      descs[i].start = PPU_BIT | 0x2800;
+      descs[i].select = PPU_BIT;
+      descs[i].disconnect = PPU_BIT;
+      descs[i].len = 0x0800;
+      descs[i].addrspace="EXNTARAM";
+      i++;
+   }
    descs[i].flags = 0;
    descs[i].ptr = PALRAM;
    descs[i].offset = 0;
