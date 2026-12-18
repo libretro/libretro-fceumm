@@ -51,6 +51,7 @@ static int32_t cvbc[3];
 static int32_t vcount[3];
 static int32_t dcount[3];
 static int32_t phaseacc;
+static uint32_t duff;	/* the saw's output, held between its steps */
 
 static SFORMAT SStateRegs[] =
 {
@@ -75,6 +76,7 @@ static SFORMAT SStateRegs[] =
 	{ &vcount[1], 4 | FCEUSTATE_RLSB, "VCT1" },
 	{ &vcount[2], 4 | FCEUSTATE_RLSB, "VCT2" },
 	{ &phaseacc, 4 | FCEUSTATE_RLSB, "ACCU" },
+	{ &duff, 4 | FCEUSTATE_RLSB, "SAWO" },
 	{ 0 }
 };
 
@@ -236,7 +238,6 @@ static void DoSawV(void) {
 
 	if (vpsg2[2] & 0x80) {
 		uint32_t freq3;
-		static uint32_t duff = 0;
 
 		freq3 = (vpsg2[1] + ((vpsg2[2] & 15) << 8) + 1);
 

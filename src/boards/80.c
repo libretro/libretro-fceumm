@@ -25,6 +25,7 @@ static uint8_t preg[3], creg[6], isExMirr;
 static uint8_t mirr, cmd, wram_enable, wram[256];
 static uint8_t mcache[8];
 static uint32_t lastppu;
+static int8_t lastmirr = -1;	/* the mirroring the last CHR fetch set */
 
 static SFORMAT StateRegs80[] =
 {
@@ -43,6 +44,7 @@ static SFORMAT StateRegs95[] =
 	{ creg, 6, "CREG" },
 	{ mcache, 8, "MCCH" },
 	{ &lastppu, 4 | FCEUSTATE_RLSB, "LPPU" },
+	{ &lastmirr, 1, "LMIR" },
 	{ 0 }
 };
 
@@ -52,6 +54,7 @@ static SFORMAT StateRegs207[] =
 	{ creg, 6, "CREG" },
 	{ mcache, 8, "MCCH" },
 	{ &lastppu, 4 | FCEUSTATE_RLSB, "LPPU" },
+	{ &lastmirr, 1, "LMIR" },
 	{ 0 }
 };
 
@@ -122,7 +125,7 @@ static DECLFW(M95Write) {
 }
 
 static void FP_FASTAPASS(1) MExMirrPPU(uint32_t A) {
-	static int8_t lastmirr = -1, curmirr;
+	int8_t curmirr;
 	if (A < 0x2000) {
 		lastppu = A >> 10;
 		curmirr = mcache[lastppu];
