@@ -1446,6 +1446,8 @@ SFORMAT FCEUSND_STATEINFO[] = {
 	{ &DMCAddressLatch, 1, "5ADL" },
 	{ &DMCFormat, 1, "5FMT" },
 	{ &RawDALatch, 1, "RWDA" },
+	{ &DMCDMABuf, 1, "5DBF" },
+	{ sweepReload, 2, "SWRL" },
 
 	/* these are important for smooth sound after loading state */
 	{ &sqacc[0], sizeof(sqacc[0]) | FCEUSTATE_RLSB, "SAC1" },

@@ -1377,6 +1377,7 @@ SFORMAT FCEUPPU_STATEINFO[] = {
 	{ &TempAddrT, 2 | FCEUSTATE_RLSB, "TADD" },
 	{ &VRAMBuffer, 1, "VBUF" },
 	{ &PPUGenLatch, 1, "PGEN" },
+	{ UPALRAM, 0x3, "UPAL" },
 	{ 0 }
 };
 
