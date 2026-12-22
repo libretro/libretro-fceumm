@@ -164,6 +164,12 @@ static void FixCache(int a, int V) {
 	}
 }
 
+static INLINE void NamcoEnableSound(void) {
+	GameExpSound.Fill = NamcoSound;
+	GameExpSound.HiFill = DoNamcoSoundHQ;
+	GameExpSound.HiSync = SyncHQ;
+}
+
 static DECLFW(Mapper19_write) {
 	A &= 0xF800;
 	if (A >= 0x8000 && A <= 0xb800)
@@ -174,9 +180,7 @@ static DECLFW(Mapper19_write) {
 			if (dopol & 0x40) {
 				if (FSettings.SndRate) {
 					NamcoSoundHack();
-					GameExpSound.Fill = NamcoSound;
-					GameExpSound.HiFill = DoNamcoSoundHQ;
-					GameExpSound.HiSync = SyncHQ;
+					NamcoEnableSound();
 				}
 				FixCache(dopol, V);
 			}
@@ -379,14 +383,34 @@ static void DoNamcoSound(int32_t *WaveBuf, int Count) {
 	}
 }
 
-static void Mapper19_StateRestore(int version) {
+static void N106_RefreshSoundCache(void) {
 	int x;
+	for (x = 0x40; x < 0x80; x++)
+		FixCache(x, IRAM[x]);
+}
+
+void Mapper19_SaveIRAMLoaded(void) {
+	int channel;
+	int first_channel = 7 - ((IRAM[0x7f] >> 4) & 7);
+
+	N106_RefreshSoundCache();
+	if (!FSettings.SndRate || GameExpSound.Fill)
+		return;
+	for (channel = 7; channel >= first_channel; channel--) {
+		if ((IRAM[0x44 + (channel << 3)] & 0xe0) &&
+				(IRAM[0x47 + (channel << 3)] & 0x0f)) {
+			NamcoEnableSound();
+			break;
+		}
+	}
+}
+
+static void Mapper19_StateRestore(int version) {
 	SyncPRG();
 	SyncMirror();
 	FixNTAR();
 	FixCRR();
-	for (x = 0x40; x < 0x80; x++)
-		FixCache(x, IRAM[x]);
+	N106_RefreshSoundCache();
 }
 
 static void M19SC(void) {
@@ -410,8 +434,15 @@ void NSFN106_Init(void) {
 
 static int battery = 0;
 
+uint8_t *Mapper19_GetSaveIRAM(size_t *size) {
+	/* The restore hook identifies the live board for both iNES and UNIF. */
+	if (GameStateRestore != Mapper19_StateRestore || !battery)
+		return NULL;
+	*size = sizeof(IRAM);
+	return IRAM;
+}
+
 static void N106_Power(void) {
-	int x;
 	SetReadHandler(0x8000, 0xFFFF, CartBR);
 	SetWriteHandler(0x8000, 0xffff, Mapper19_write);
 	SetWriteHandler(0x4020, 0x5fff, Mapper19_write);
@@ -436,8 +467,7 @@ static void N106_Power(void) {
 		FCEU_dwmemset(WRAM, 0, 8192);
 		FCEU_dwmemset(IRAM, 0, 128);
 	}
-	for (x = 0x40; x < 0x80; x++)
-		FixCache(x, IRAM[x]);
+	N106_RefreshSoundCache();
 }
 
 void Mapper19_Init(CartInfo *info) {
@@ -458,6 +488,7 @@ void Mapper19_Init(CartInfo *info) {
 	AddExState(N106_SStateRegs, ~0, 0, 0);
 
 	if (info->battery) {
+		memset(IRAM, 0, sizeof(IRAM));
 		info->SaveGame[0] = WRAM;
 		info->SaveGameLen[0] = 8192;
 		info->SaveGame[1] = IRAM;

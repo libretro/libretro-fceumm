@@ -3925,6 +3925,59 @@ static const struct cartridge_db famicom_4p_db_list[] =
    }
 };
 
+#if defined(RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE) && \
+    defined(RETRO_ENVIRONMENT_SET_SAVE_INTERFACE)
+static void RETRO_CALLCONV fceumm_n106_save_loaded(unsigned item)
+{
+   if (item == 0)
+      Mapper19_SaveIRAMLoaded();
+}
+
+static void fceumm_register_n106_save(void)
+{
+   struct retro_save_frontend_interface frontend;
+   struct retro_save_interface iface;
+   struct retro_save_item item;
+   static struct retro_save_segment segment;
+   const uint64_t storage = RETRO_SAVE_STORAGE_BIT(
+         RETRO_SAVE_STORAGE_FRONTEND_BUFFER);
+
+   segment.data = Mapper19_GetSaveIRAM(&segment.size);
+   if (!segment.data)
+      return;
+
+   memset(&frontend, 0, sizeof(frontend));
+   frontend.interface_version = RETRO_SAVE_INTERFACE_VERSION;
+   frontend.storage_kinds = storage;
+   if (!environ_cb(RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE, &frontend)
+         || frontend.interface_version < 1
+         || !(frontend.storage_kinds & storage))
+      return;
+
+   memset(&item, 0, sizeof(item));
+   item.id             = "n106_iram";
+   item.label          = "Namco 163 internal RAM";
+   item.path           = "n163ram";
+   item.segments       = &segment;
+   item.num_segments   = 1;
+   item.storage        = RETRO_SAVE_STORAGE_FRONTEND_BUFFER;
+   item.scope          = RETRO_SAVE_SCOPE_GAME;
+   item.root           = RETRO_SAVE_ROOT_FRONTEND;
+   item.legacy_memory  = RETRO_SAVE_NO_LEGACY_MEMORY;
+   item.role           = RETRO_SAVE_ROLE_PROGRESS;
+   item.state_relation = RETRO_SAVE_STATE_LOAD_OVERWRITES;
+   item.write_timing   = RETRO_SAVE_WRITE_FRONTEND;
+
+   memset(&iface, 0, sizeof(iface));
+   iface.interface_version = RETRO_SAVE_INTERFACE_VERSION;
+   iface.item_size         = sizeof(item);
+   iface.num_items         = 1;
+   iface.items             = &item;
+   iface.loaded            = fceumm_n106_save_loaded;
+   environ_cb(RETRO_ENVIRONMENT_SET_SAVE_INTERFACE, &iface);
+}
+#endif
+
 bool retro_load_game(const struct retro_game_info *info)
 {
    unsigned i, j;
@@ -4442,6 +4495,10 @@ bool retro_load_game(const struct retro_game_info *info)
    mmaps.num_descriptors = i;
    environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &mmaps);
 
+#if defined(RETRO_ENVIRONMENT_GET_SAVE_FRONTEND_INTERFACE) && \
+    defined(RETRO_ENVIRONMENT_SET_SAVE_INTERFACE)
+   fceumm_register_n106_save();
+#endif
    return true;
 }
 
