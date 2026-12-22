@@ -66,6 +66,8 @@ void Mapper15_Init(CartInfo *);
 void Mapper16_Init(CartInfo *);
 void Mapper18_Init(CartInfo *);
 void Mapper19_Init(CartInfo *);
+uint8_t *Mapper19_GetSaveIRAM(size_t *size);
+void Mapper19_SaveIRAMLoaded(void);
 void Mapper21_Init(CartInfo *);
 void Mapper22_Init(CartInfo *);
 void Mapper23_Init(CartInfo *);
