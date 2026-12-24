@@ -107,6 +107,7 @@ void ResetCartMapping(void) {
 	for (x = 0; x < 8; x++) {
 		MMC5SPRVPage[x] = MMC5BGVPage[x] = VPageR[x] = nothing - 0x400 * x;
 	}
+	CartFourScreenRAM = NULL;
 }
 
 void SetupCartPRGMapping(int chip, uint8_t *p, uint32_t size, int ram) {
@@ -329,6 +330,7 @@ void FASTAPASS(3) setntamem(uint8_t * p, int ram, uint32_t b) {
 }
 
 static int mirrorhard = 0;
+uint8_t *CartFourScreenRAM = NULL;
 void setmirrorw(int a, int b, int c, int d) {
 	FCEUPPU_LineUpdate();
 	vnapage[0] = NTARAM + a * 0x400;
@@ -362,12 +364,14 @@ void SetupCartMirroring(int m, int hard, uint8_t *extra) {
 	if (m < 4) {
 		mirrorhard = 0;
 		setmirror(m);
+		CartFourScreenRAM = NULL;
 	} else {
 		vnapage[0] = NTARAM;
 		vnapage[1] = NTARAM + 0x400;
 		vnapage[2] = extra;
 		vnapage[3] = extra + 0x400;
 		PPUNTARAM = 0xF;
+		CartFourScreenRAM = extra;
 	}
 	mirrorhard = hard;
 }

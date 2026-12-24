@@ -49,6 +49,10 @@ void SetupCartPRGMapping(int chip, uint8_t *p, uint32_t size, int ram);
 void SetupCartCHRMapping(int chip, uint8_t *p, uint32_t size, int ram);
 void SetupCartMirroring(int m, int hard, uint8_t *extra);
 
+/* The 2 KiB holding name tables 2 and 3 of a cartridge wired for four
+ * screens; NULL for any other. */
+extern uint8_t *CartFourScreenRAM;
+
 DECLFR(CartBROB);
 DECLFR(CartBR);
 DECLFW(CartBW);

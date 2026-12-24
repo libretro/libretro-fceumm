@@ -3933,7 +3933,7 @@ bool retro_load_game(const struct retro_game_info *info)
    size_t famicom_4p_len = sizeof(famicom_4p_db_list) / sizeof(famicom_4p_db_list[0]);
    enum retro_pixel_format pixformat;
 
-   struct retro_input_descriptor desc[] = {
+   static const struct retro_input_descriptor desc[] = {
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT,   "D-Pad Left" },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP,     "D-Pad Up" },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN,   "D-Pad Down" },
@@ -3992,7 +3992,7 @@ bool retro_load_game(const struct retro_game_info *info)
       { 0 },
    };
 
-   struct retro_input_descriptor desc_ps[] = { /* ps: palette switching */
+   static const struct retro_input_descriptor desc_ps[] = { /* ps: palette switching */
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT,   "D-Pad Left" },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP,     "D-Pad Up" },
       { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN,   "D-Pad Down" },
@@ -4318,9 +4318,9 @@ bool retro_load_game(const struct retro_game_info *info)
 #endif
 
    if (palette_switch_enabled)
-      environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, desc_ps);
+      environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*)desc_ps);
    else
-      environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, desc);
+      environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*)desc);
 
    for (i = 0; i < MAX_PORTS; i++) {
       FCEUI_SetInput(i, SI_GAMEPAD, &nes_input.JSReturn, 0);
@@ -4408,8 +4408,7 @@ bool retro_load_game(const struct retro_game_info *info)
    /* i++; */
    /* Likewise it would be better to use "vnapage" for this but
     * RetroArch API is inconvenient for handles like that, so we'll
-    * just blithely assume the client will handle mapping and that
-    * we'll ignore those carts that have extra NTARAM.
+    * just blithely assume the client will handle mapping.
     */
    descs[i].flags = 0;
    descs[i].ptr = NTARAM;
@@ -4423,10 +4422,10 @@ bool retro_load_game(const struct retro_game_info *info)
    /* A four-screen cartridge holds name tables 2 and 3 in its own 2 KiB,
     * mapped right after NTARAM so that the four name tables read in order.
     */
-   if (ExtraNTARAM)
+   if (CartFourScreenRAM)
    {
       descs[i].flags = 0;
-      descs[i].ptr = ExtraNTARAM;
+      descs[i].ptr = CartFourScreenRAM;
       descs[i].offset = 0;
       descs[i].start = PPU_BIT | 0x2800;
       descs[i].select = PPU_BIT;

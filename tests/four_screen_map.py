@@ -8,6 +8,7 @@ The same command accepts a .dylib or .dll on its native platform.
 
 import ctypes as C
 from pathlib import Path
+import struct
 import sys
 import tempfile
 
@@ -36,7 +37,7 @@ class MemoryMap(C.Structure):
                 ('num_descriptors', C.c_uint)]
 
 
-def make_rom(four_screen):
+def make_prg():
     prg = bytearray(32768)
     code = bytearray.fromhex('78 d8 a2 ff 9a')  # SEI; CLD; LDX #$ff; TXS
 
@@ -59,9 +60,37 @@ def make_rom(four_screen):
     code.extend([0x4c, loop & 255, loop >> 8])
     prg[:len(code)] = code
     prg[-6:] = bytes.fromhex('00 80 00 80 00 80')
+    return bytes(prg)
+
+
+def make_ines(mapper, flags, chr_banks=1):
     header = bytearray(b'NES\x1a' + bytes(12))
-    header[4:7] = bytes([2, 1, 0x08 if four_screen else 0x01])
-    return bytes(header + prg + bytes(8192))
+    header[4:8] = bytes([2, chr_banks, (mapper & 15) << 4 | flags, mapper & 0xf0])
+    return bytes(header) + make_prg() + bytes(8192 * chr_banks)
+
+
+def make_unif(mirroring):
+    def chunk(name, data):
+        return name + struct.pack('<I', len(data)) + data
+
+    return (b'UNIF' + struct.pack('<I', 7) + bytes(24) + chunk(b'MAPR', b'NES-NROM-256\0')
+            + chunk(b'MIRR', bytes([mirroring])) + chunk(b'PRG0', make_prg())
+            + chunk(b'CHR0', bytes(8192)))
+
+
+# Label, image, and whether it is four-screen; None: the core must refuse it.
+# Each runs in the same process, so what one load leaves behind shows in the next.
+CASES = (
+    ('four-screen', make_ines(0, 0x08), True),
+    ('vertical mirroring', make_ines(0, 0x01), False),
+    ('four-screen again', make_ines(0, 0x08), True),
+    ('unsupported four-screen board', make_ines(102, 0x08), None),
+    ('vertical mirroring after a refused image', make_ines(0, 0x01), False),
+    ('four-screen in CHR RAM', make_ines(30, 0x09, 0), True),
+    ('one-screen with the four-screen bit', make_ines(30, 0x08, 0), False),
+    ('UNIF four-screen', make_unif(4), True),
+    ('UNIF vertical mirroring', make_unif(1), False),
+)
 
 
 def run(core_path):
@@ -99,7 +128,7 @@ def run(core_path):
                 C.cast(data, C.POINTER(C.c_uint))[0] = 0
                 return True
             if command == SET_MEMORY_MAPS:
-                # The descriptors live on the core's stack: copy them now.
+                # The map is only lent for the call: copy it now.
                 mmap = C.cast(data, C.POINTER(MemoryMap)).contents
                 maps.append([(d.ptr, d.offset, d.start, d.len)
                              for d in mmap.descriptors[:mmap.num_descriptors]])
@@ -142,18 +171,19 @@ def run(core_path):
 
         lib.retro_init()
         try:
-            # The four-screen image runs again after the other one, so a stale
-            # pointer from the first load would show.
-            for four_screen in (True, False, True):
-                label = 'four-screen' if four_screen else 'vertical mirroring'
-                rom = make_rom(four_screen)
+            for label, rom, four_screen in CASES:
                 (Path(directory) / 'test.nes').write_bytes(rom)
                 buf = C.create_string_buffer(rom)
                 info = GameInfo(str(Path(directory) / 'test.nes').encode(),
                                 C.cast(buf, C.c_void_p), len(rom), None)
                 maps.clear()
                 if not lib.retro_load_game(C.byref(info)):
-                    failures.append(label + ': load failed')
+                    if four_screen is not None:
+                        failures.append(label + ': load failed')
+                    continue
+                if four_screen is None:
+                    failures.append(label + ': loaded')
+                    lib.retro_unload_game()
                     continue
                 try:
                     for _ in range(10):
