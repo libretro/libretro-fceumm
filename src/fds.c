@@ -117,9 +117,19 @@ static void FDSGI(int h) {
 	}
 }
 
-static void FDSStateRestore(int version) {
-	uint32_t x;
+/* States hold the sides as changes from the loaded image: turns the
+ * sides into changes, and changes back into the sides. */
+static void DiskDelta(void) {
+	uint32_t x, i;
+	for (x = 0; x < TotalSides; x++) {
+		uint32_t *side = (uint32_t*)diskdata[x];
+		const uint32_t *orig = (const uint32_t*)diskdatao[x];
+		for (i = 0; i < BYTES_PER_SIDE / 4; i++)
+			side[i] ^= orig[i];
+	}
+}
 
+static void FDSStateRestore(int version) {
 	/* Sanity-check disk indices and block parameters. A malicious
 	 * savestate could otherwise:
 	 *  - set InDisk to a value 0..254 (255 means ejected) that's >=
@@ -155,11 +165,7 @@ static void FDSStateRestore(int version) {
 	setmirror(((FDSRegs[5] & 8) >> 3) ^ 1);
 
 	if (version >= 9810)
-		for (x = 0; x < TotalSides; x++) {
-			int b;
-			for (b = 0; b < 65500; b++)
-				diskdata[x][b] ^= diskdatao[x][b];
-		}
+		DiskDelta();
 }
 
 static void FDSInit(void) {
@@ -377,6 +383,7 @@ static DECLFW(FDSWrite) {
 		X6502_IRQEnd(FCEU_IQEXT2);
 		if (FDS_DISK_INSERTED) {
 			if (V & 0x40 && ~mapperFDS_control & 0x40) {
+				uint32_t len = mapperFDS_blocklen;
 				mapperFDS_diskaccess = 0;
 
 				DiskSeekIRQ = 150;
@@ -394,18 +401,22 @@ static DECLFW(FDSWrite) {
 
 				switch (mapperFDS_block) {
 					case DSK_VOLUME:
-						mapperFDS_blocklen = 0x38;
+						len = 0x38;
 						break;
 					case DSK_FILECNT:
-						mapperFDS_blocklen = 0x02;
+						len = 0x02;
 						break;
 					case DSK_FILEHDR:
-						mapperFDS_blocklen = 0x10;
+						len = 0x10;
 						break;
 					case DSK_FILEDATA:		 /* <blockid><filedata> */
-						mapperFDS_blocklen = 0x01 + mapperFDS_filesize;
+						len = 0x01 + (uint32_t)mapperFDS_filesize;
 						break;
 				}
+				/* The block ends with the side. */
+				if (len > (uint32_t)(BYTES_PER_SIDE - mapperFDS_blockstart))
+					len = BYTES_PER_SIDE - mapperFDS_blockstart;
+				mapperFDS_blocklen = len;
 			}
 
 			if (V & 0x02) { /* transfer reset */
@@ -659,24 +670,6 @@ static int SubLoad(FCEUFILE *fp) {
 	return(1);
 }
 
-static void PreSave(void) {
-	uint32_t x;
-	for (x = 0; x < TotalSides; x++) {
-		int b;
-		for (b = 0; b < 65500; b++)
-			diskdata[x][b] ^= diskdatao[x][b];
-	}
-}
-
-static void PostSave(void) {
-	uint32_t x;
-	for (x = 0; x < TotalSides; x++) {
-		int b;
-		for (b = 0; b < 65500; b++)
-			diskdata[x][b] ^= diskdatao[x][b];
-	}
-}
-
 int FDSLoad(const char *name, FCEUFILE *fp) {
 	FCEUFILE *zp;
 	uint32_t x;
@@ -751,7 +744,7 @@ int FDSLoad(const char *name, FCEUFILE *fp) {
 	SelectDisk = 0;
 	InDisk = 255;
 
-	ResetExState(PreSave, PostSave);
+	ResetExState(DiskDelta, DiskDelta);
 	FDSSoundStateAdd();
 
 	for (x = 0; x < TotalSides; x++) {

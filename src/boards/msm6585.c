@@ -89,6 +89,16 @@ void MSM6585_reset (MSM6585* chip) {
 	chip->count = 0;
 	chip->step = 0;
 	chip->signal = -2;
+	chip->input = 0;
+	chip->whichNibble = 0;
+	chip->rate = 0;
+}
+
+/* Bounds what a state holds. */
+void MSM6585_restore (MSM6585* chip) {
+	if (chip->step < 0 || chip->step > 48) chip->step = 0;
+	if (chip->rate < 0 || chip->rate > 32000) chip->rate = 0;
+	if (chip->count < 0 || chip->count >= chip->hostClock) chip->count = 0;
 }
 
 void MSM6585_setRate (MSM6585* chip, uint8_t rateByte) {

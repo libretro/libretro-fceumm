@@ -1351,7 +1351,11 @@ void SetSoundVariables(void) {
 	}
 
 	memset(sqacc, 0, sizeof(sqacc));
+	/* The channels and the filter start over on an empty buffer. */
 	memset(ChannelBC, 0, sizeof(ChannelBC));
+	memset(Wave, 0, sizeof(Wave));
+	memset(WaveHi, 0, sizeof(WaveHi));
+	soundtsoffs = 0;
 
 	LoadDMCPeriod(DMCFormat & 0xF);	/* For changing from PAL to NTSC */
 }

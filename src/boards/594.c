@@ -117,6 +117,11 @@ static void mapperSound_init (void) {
 	MSM6585_init(&adpcm, FSettings.soundq >=1? 1789773: FSettings.SndRate*16, serveADPCM);
 }
 
+static void stateRestore (int version) {
+	MSM6585_restore(&adpcm);
+	MMC3_restore(version);
+}
+
 static void close () {
 	FIFO_close(&fifo);
 }
@@ -127,6 +132,7 @@ void Mapper594_Init (CartInfo *info) {
 	info->Power = power;
 	info->Reset = reset;
 	info->Close = close;
+	GameStateRestore = stateRestore;
 	mapperSound_init();
 	AddExState(reg, 4, 0, "EXPR");
 }

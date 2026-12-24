@@ -13,6 +13,7 @@ typedef struct {
 
 void MSM6585_init (MSM6585*, int32_t, int (*)(void));
 void MSM6585_reset (MSM6585*);
+void MSM6585_restore (MSM6585*);
 void MSM6585_setRate (MSM6585*, uint8_t);
 void MSM6585_run (MSM6585*);
 int32_t MSM6585_getOutput (MSM6585*);

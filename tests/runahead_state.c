@@ -9,7 +9,13 @@
  * the case that exercises it. A case marked flat also needs every
  * picture to be one colour. Each case then loads states whose positions
  * and periods are far out of range, which must neither crash nor hang.
+ * A change of sound quality must leave the state's size as it was, a
+ * change between the high ones must not sound a bang, and
+ * the program must leave $11, its error flag, clear.
  * All of it runs at low and at high sound quality.
+ *
+ * The disk case writes its own disksys.rom to the current directory, and
+ * is skipped if there already is one.
  *
  * Linux:
  *   cc -std=c89 -pedantic -Wall -O1 \
@@ -38,6 +44,7 @@
 #endif
 
 #define ROM_NAME     "runahead_state_test.nes"
+#define BIOS_NAME    "disksys.rom"
 #define WARM_FRAMES  60
 #define PLAY_FRAMES  120
 
@@ -47,6 +54,9 @@ static unsigned long frame_hash;
 static unsigned pixel_bytes = 2;
 static int frame_flat;
 static const char *quality;
+static int quality_changed;
+static int peak; /* largest sample step */
+static int last_sample;
 
 static void hash_bytes(const unsigned char *p, size_t n)
 {
@@ -79,6 +89,16 @@ static void audio_cb(int16_t l, int16_t r)
 
 static size_t audio_batch_cb(const int16_t *d, size_t frames)
 {
+   size_t i;
+   for (i = 0; i < frames; i++)
+   {
+      int step = d[i * 2] - last_sample;
+      if (step < 0)
+         step = -step;
+      if (step > peak)
+         peak = step;
+      last_sample = d[i * 2];
+   }
    hash_bytes((const unsigned char *)d, frames * 2 * sizeof(*d));
    return frames;
 }
@@ -112,6 +132,10 @@ static bool env_cb(unsigned cmd, void *data)
          if (strcmp(((struct retro_variable *)data)->key, "fceumm_sndquality"))
             return false;
          ((struct retro_variable *)data)->value = quality;
+         return true;
+      case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+         *(bool *)data   = quality_changed != 0;
+         quality_changed = 0;
          return true;
       case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
          ((struct retro_log_callback *)data)->log = log_cb;
@@ -178,6 +202,7 @@ static void land(unsigned at)
 #define ORA_I(v)  op1(0x09, v)
 #define EOR_I(v)  op1(0x49, v)
 #define LDA(a)    op2(0xAD, a)
+#define ORA(a)    op2(0x0D, a)
 #define STA(a)    op2(0x8D, a)
 #define STA_X(a)  op2(0x9D, a)
 #define STX(a)    op2(0x8E, a)
@@ -555,6 +580,120 @@ static unsigned build_n163(unsigned *nmi, unsigned *irq)
    return 19;
 }
 
+/* Mapper 594: an ADPCM chip fed from a FIFO, kept half full. */
+static unsigned build_adpcm(unsigned *nmi, unsigned *irq)
+{
+   unsigned l;
+
+   LDA_I(0xC0);            /* fastest rate */
+   STA(0x5001);
+   l = pc;
+   LDA(0x5000);
+   AND_I(0x40);            /* clear once half full */
+   branch(0xF0, l);
+   LDA(0x0010);
+   op1(0x69, 0x35);        /* adc */
+   STA(0x0010);
+   STA(0x5000);
+   JMP(l);
+   *nmi = *irq = pc;
+   RTI();
+   return 594;
+}
+
+#define DISK_MAPPER 20
+#define DISK_SIDE   65500
+
+static void disk_block(void)
+{
+   LDA_I(0x25);            /* motor, read */
+   STA(0x4025);
+   LDA_I(0x65);            /* and start the next block */
+   STA(0x4025);
+}
+
+static void disk_skip(unsigned count)
+{
+   unsigned l;
+   LDX_I(count);
+   l = pc;
+   LDA(0x4031);
+   DEX();
+   BNE(l);
+}
+
+/* Disk system: a modulated wave, and a file whose length runs past the
+ * end of the side. The bytes past the end must read as 0. */
+static unsigned build_disk(unsigned *nmi, unsigned *irq)
+{
+   unsigned l, m;
+
+   LDA_I(0x80);            /* wave RAM writable */
+   STA(0x4089);
+   LDX_I(0x3F);
+   l = pc;
+   emit(0x8A);             /* txa */
+   STA_X(0x4040);
+   DEX();
+   BPL(l);
+   LDA_I(0x00);
+   STA(0x4089);
+   LDA_I(0x80);            /* modulator halted, table writable */
+   STA(0x4087);
+   LDX_I(0x20);
+   l = pc;
+   emit(0x8A);
+   AND_I(0x07);
+   STA(0x4088);
+   DEX();
+   BNE(l);
+   LDA_I(0x43);            /* rising modulator envelope, full volume */
+   STA(0x4084);
+   LDA_I(0xA0);
+   STA(0x4080);
+   LDA_I(0x20);
+   STA(0x408A);
+   LDA_I(0x55);
+   STA(0x4086);
+   LDA_I(0x01);
+   STA(0x4087);
+   LDA_I(0x37);
+   STA(0x4082);
+   LDA_I(0x02);
+   STA(0x4083);
+
+   LDA_I(0x27);            /* back to the start of the side */
+   STA(0x4025);
+   disk_block();           /* volume */
+   disk_skip(0x38);
+   disk_block();           /* file count */
+   disk_skip(0x02);
+   disk_block();           /* file header */
+   disk_skip(0x10);
+   disk_block();           /* file data: $FFFF bytes from $4A */
+   LDY_I(0xFF);
+   l = pc;
+   LDX_I(0x00);
+   m = pc;
+   LDA(0x4031);
+   DEX();
+   BNE(m);
+   DEY();
+   BNE(l);
+   disk_skip(0x92);        /* up to the end of the side */
+   LDX_I(0x6D);
+   l = pc;
+   LDA(0x4031);
+   ORA(0x0011);
+   STA(0x0011);
+   DEX();
+   BNE(l);
+   idle();
+   *nmi = *irq = pc;
+   RTI();
+   return DISK_MAPPER;
+}
+
 /* RAMBO-1 (mapper 64): the IRQ counter clocked every 4 CPU cycles.
  * The main loop counts; each IRQ writes the count to the DAC, so an
  * IRQ moved by a cycle can change the sound. */
@@ -728,6 +867,8 @@ static const struct
    { "mmc5",    build_mmc5,        0 },
    { "s5b",     build_s5b,         0 },
    { "n163",    build_n163,        0 },
+   { "adpcm",   build_adpcm,       0 },
+   { "disk",    build_disk,        0 },
    { "rambo1",  build_rambo1,      0 },
    { "m95",     build_m95,         0 },
    { "m95wr",   build_m95_write,   1 },
@@ -736,8 +877,20 @@ static const struct
 
 #define NUM_CASES (sizeof(cases) / sizeof(cases[0]))
 
+static int write_file(const char *path, const unsigned char *data, size_t size)
+{
+   size_t n;
+   FILE *f = fopen(path, "wb");
+   if (!f)
+      return 0;
+   n = fwrite(data, 1, size, f);
+   return fclose(f) == 0 && n == size;
+}
+
+/* 0 fail, 1 cartridge, 2 disk, 3 disk with a BIOS already there. */
 static int write_rom(const char *path, build_t build)
 {
+   static unsigned char side[DISK_SIDE];
    unsigned nmi, irq, mapper, i;
    FILE *f;
 
@@ -749,6 +902,7 @@ static int write_rom(const char *path, build_t build)
    TXS();
    LDA_I(0x00);
    STA(0x0010);
+   STA(0x0011);
    mapper = build(&nmi, &irq);
 
    memcpy(image, "NES\x1A", 4);
@@ -756,6 +910,11 @@ static int write_rom(const char *path, build_t build)
    image[5] = 1; /* 8 KiB CHR */
    image[6] = (unsigned char)((mapper & 0x0F) << 4);
    image[7] = (unsigned char)(mapper & 0xF0);
+   if (mapper > 255)
+   {
+      image[7] |= 0x08; /* NES 2.0 */
+      image[8]  = (unsigned char)(mapper >> 8);
+   }
    for (i = 0; i < 16; i++)
       chr[0x10 + i] = 0xFF;
    prg[0x7FFA] = (unsigned char)(nmi & 0xFF);
@@ -765,15 +924,23 @@ static int write_rom(const char *path, build_t build)
    prg[0x7FFE] = (unsigned char)(irq & 0xFF);
    prg[0x7FFF] = (unsigned char)(irq >> 8);
 
-   f = fopen(path, "wb");
-   if (!f)
-      return 0;
-   if (fwrite(image, 1, sizeof(image), f) != sizeof(image))
+   if (mapper != DISK_MAPPER)
+      return write_file(path, image, sizeof(image));
+
+   f = fopen(BIOS_NAME, "rb");
+   if (f)
    {
       fclose(f);
-      return 0;
+      return 3;
    }
-   return fclose(f) == 0;
+   memset(side, 0xFF, sizeof(side));
+   side[0] = 0x01;
+   memcpy(side + 1, "*NINTENDO-HVC*", 14);
+   side[0x3A + 13] = 0xFE; /* file length $FFFE */
+   side[0x3A + 14] = 0xFF;
+   if (!write_file(path, side, sizeof(side)))
+      return 0;
+   return write_file(BIOS_NAME, prg + 0x6000, 0x2000) ? 2 : 0;
 }
 
 /* ---- test ---- */
@@ -791,6 +958,7 @@ typedef struct
    bool (*load_game)(const struct retro_game_info *);
    void (*unload_game)(void);
    void (*run)(void);
+   void *(*get_memory_data)(unsigned);
    size_t (*serialize_size)(void);
    bool (*serialize)(void *, size_t);
    bool (*unserialize)(const void *, size_t);
@@ -830,6 +998,8 @@ static void bad_states(const unsigned char *good, unsigned char *bad, size_t siz
       "BC00", "BC01", "BC02", "BC03",   /* expansion sound positions */
       "SNTS", "TSOF", "CBC1",           /* sound positions */
       "CRF1", "5SIZ", "5ACC", "FHCN",   /* sound counters */
+      "MSMS", "MSMC", "MSMR",           /* ADPCM step, phase and rate */
+      "FCYC",                           /* disk sound phase */
       "SDW0",                           /* MMC5 pulse period */
       "LPPU"                            /* last CHR bank fetched */
    };
@@ -864,9 +1034,18 @@ static int run_case(unsigned n)
    struct retro_game_info gi;
    unsigned char *start = NULL, *ahead = NULL;
    size_t size;
-   int i, diff = -1, mixed = -1, ret = 2;
+   const char *start_quality = quality;
+   const unsigned char *ram;
+   int flag, bang, plain_peak;
+   int i, written, grown, diff = -1, mixed = -1, ret = 2;
 
-   if (!write_rom(ROM_NAME, cases[n].build))
+   written = write_rom(ROM_NAME, cases[n].build);
+   if (written == 3)
+   {
+      printf("%-8s SKIP: %s exists\n", cases[n].name, BIOS_NAME);
+      return 0;
+   }
+   if (!written)
    {
       fprintf(stderr, "cannot write %s\n", ROM_NAME);
       return 2;
@@ -877,6 +1056,8 @@ static int run_case(unsigned n)
    {
       fprintf(stderr, "%s: load failed\n", cases[n].name);
       remove(ROM_NAME);
+      if (written == 2)
+         remove(BIOS_NAME);
       return 2;
    }
 
@@ -887,6 +1068,7 @@ static int run_case(unsigned n)
    ahead = (unsigned char *)malloc(size);
    if (!size || !start || !ahead || !c.serialize(start, size))
       goto done;
+   peak = 0;
    for (i = 0; i < PLAY_FRAMES; i++)
    {
       frame_flat = 1;
@@ -895,6 +1077,7 @@ static int run_case(unsigned n)
          mixed = i;
    }
 
+   plain_peak = peak;
    if (!c.unserialize(start, size))
       goto done;
    for (i = 0; i < PLAY_FRAMES; i++)
@@ -908,13 +1091,35 @@ static int run_case(unsigned n)
          goto done;
    }
 
+   ram   = (const unsigned char *)c.get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   flag  = ram[0x11];
+
    bad_states(start, ahead, size);
+
+   c.unserialize(start, size);
+   run_frame();
+   run_frame();
+   peak = 0;
+   for (i = 0; i < 2; i++)
+   {
+      quality         = i ? start_quality : "High";
+      quality_changed = 1;
+      run_frame();
+   }
+   grown = c.serialize_size() != size;
+   bang  = strcmp(quality, "Low") && peak > plain_peak * 2 + 4096;
 
    if (diff >= 0)
       printf("%-8s FAIL: frame %d differs\n", cases[n].name, diff);
    if (mixed >= 0)
       printf("%-8s FAIL: frame %d is not one colour\n", cases[n].name, mixed);
-   ret = diff >= 0 || mixed >= 0;
+   if (flag)
+      printf("%-8s FAIL: read data past the end\n", cases[n].name);
+   if (bang)
+      printf("%-8s FAIL: a change of quality steps by %d\n", cases[n].name, peak);
+   if (grown)
+      printf("%-8s FAIL: the state changed size\n", cases[n].name);
+   ret = diff >= 0 || mixed >= 0 || flag || grown || bang;
    if (!ret)
       printf("%-8s PASS\n", cases[n].name);
 
@@ -925,6 +1130,8 @@ done:
    free(start);
    free(ahead);
    remove(ROM_NAME);
+   if (written == 2)
+      remove(BIOS_NAME);
    return ret;
 }
 
@@ -968,6 +1175,7 @@ int main(int argc, char **argv)
          || !load_sym(lib, "retro_load_game", &c.load_game)
          || !load_sym(lib, "retro_unload_game", &c.unload_game)
          || !load_sym(lib, "retro_run", &c.run)
+         || !load_sym(lib, "retro_get_memory_data", &c.get_memory_data)
          || !load_sym(lib, "retro_serialize_size", &c.serialize_size)
          || !load_sym(lib, "retro_serialize", &c.serialize)
          || !load_sym(lib, "retro_unserialize", &c.unserialize))

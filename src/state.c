@@ -574,12 +574,13 @@ size_t FCEUSS_Save_Mem(void *buf, size_t size)
    totalsize += WriteStateChunk(mem, 4, FCEUCTRL_STATEINFO);
    totalsize += WriteStateChunk(mem, 5, FCEUSND_STATEINFO);
 
-   if (SPreSave)
+   /* Sizes do not depend on what these prepare. */
+   if (SPreSave && ss.buf)
       SPreSave();
 
    totalsize += WriteStateChunk(mem, 0x10, SFMDATA);
 
-   if (SPostSave)
+   if (SPostSave && ss.buf)
       SPostSave();
 
    for (x = 0; x < FCEUSS_CHUNKS; x++)
@@ -702,8 +703,15 @@ void ResetExState(void (*PreSave)(void), void (*PostSave)(void))
 
 void AddExState(void *v, uint32_t s, int type, char *desc)
 {
+   int i;
+
    /* prevent adding a terminator to the list if a NULL pointer was provided */
    if (v == NULL) return;
+   /* Power handlers and sound setup run more than once per load: an
+    * entry they add again is the one already there. */
+   for (i = 0; i < SFEXINDEX; i++)
+      if (SFMDATA[i].v == v && !strncmp(SFMDATA[i].desc, desc ? desc : "", 4))
+         return;
    /* Need at least one slot for the new entry plus one for the terminator.
     * If we're already at the second-to-last slot (62), we can write the
     * entry there and the terminator at slot 63, but no further entries

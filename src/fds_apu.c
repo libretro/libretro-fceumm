@@ -129,10 +129,8 @@ void FDSSoundStateAdd(void) {
 
 	AddExState(&fdso.env_divider, 4, 1, "EDIV");
 
-	AddExState(&fdso.cwave_pos_shift,    1, 0, "CWPS");
-	AddExState(&fdso.env_count_mul,      1, 0, "ECNM");
-	AddExState(&fdso.mod_pos_shift,      1, 0, "MPSH");
-	AddExState(&fdso.mod_overflow_shift, 1, 0, "MOFS");
+	/* The shifts and env_count_mul follow the sound quality. */
+	AddExState(&fdso.count, 8, 1, "FCYC");
 }
 
 static void RenderSound(void);
@@ -415,6 +413,9 @@ static void RenderSoundHQ(void) {
 
 static void HQSync(int32_t ts) {
 	FBC = ts;
+	/* Less than one unit clock either way, also from a state. */
+	if (fdso.count > ((int64_t)1 << 40) || fdso.count < -((int64_t)1 << 40))
+		fdso.count = 0;
 }
 
 static void FDSSound(int c) {
