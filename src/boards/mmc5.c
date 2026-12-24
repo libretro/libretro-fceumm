@@ -461,10 +461,6 @@ void MMC5_hb(int sl_param) {
 
 }
 
-static void MMC5_StateRestore(int version) {
-	MMC5Synco();
-}
-
 typedef struct {
 	uint16_t wl[2];
 	uint8_t env[2];
@@ -478,6 +474,17 @@ typedef struct {
 } MMC5APU;
 
 static MMC5APU MMC5Sound;
+
+static void MMC5_StateRestore(int version) {
+	int x;
+	for (x = 0; x < 2; x++) {
+		MMC5Sound.wl[x] &= 0x7FF;
+		/* Low quality counts in finer steps. */
+		if (FSettings.soundq >= 1 && MMC5Sound.vcount[x] > (2048 << 1))
+			MMC5Sound.vcount[x] = 0;
+	}
+	MMC5Synco();
+}
 
 
 static void Do5PCM(void) {
@@ -697,6 +704,11 @@ static void GenMMC5Reset(void) {
 
 	mmc5psize = mmc5vsize = 3;
 	CHRMode = 0;
+	WRAMPage = mmc5ABMode = 0;
+	IRQScanline = IRQEnable = MMC5IRQR = MMC5LineCounter = 0;
+	mul[0] = mul[1] = 0;
+	MMC50x5130 = 0;
+	memset(&MMC5Sound, 0, sizeof(MMC5Sound));
 
 	NTAMirroring = NTFill = ATFill = 0xFF;
 

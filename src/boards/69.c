@@ -159,8 +159,12 @@ static DECLFW(M69SWrite1) {
 	sreg[sndcmd] = V;
 }
 
+/* dcount holds the output level in bit 0 and, above it, how many whole
+ * blocks of 2^30 are left of a half period, which runs up to 2^33. */
 static void DoAYSQ(int x) {
-	int32_t freq = ((sreg[x << 1] | ((sreg[(x << 1) + 1] & 15) << 8)) + 1) << (4 + 17);
+	int32_t period = (sreg[x << 1] | ((sreg[(x << 1) + 1] & 15) << 8)) + 1;
+	int32_t blocks = (period >> 9) << 1;
+	int32_t rest = (period & 511) << (4 + 17);
 	int32_t amp = (sreg[0x8 + x] & 15) << 2;
 	int32_t start, end;
 	int V;
@@ -173,16 +177,27 @@ static void DoAYSQ(int x) {
 	if (end <= start) return;
 	CAYBC[x] = end;
 
-	if (amp && !(sreg[0x7] & (1 << x)))
+	if (amp && !(sreg[0x7] & (1 << x))) {
+		int32_t dc = dcount[x];
+		int32_t vc = vcount[x];
+
 		for (V = start; V < end; V++) {
-			if (dcount[x])
+			if (dc & 1)
 				Wave[V >> 4] += amp;
-			vcount[x] -= nesincsize;
-			while (vcount[x] <= 0) {
-				dcount[x] ^= 1;
-				vcount[x] += freq;
+			vc -= nesincsize;
+			while (vc <= 0) {
+				if (dc > 1) {
+					dc -= 2;
+					vc += 1 << 30;
+				} else {
+					dc = (dc ^ 1) | blocks;
+					vc += rest;
+				}
 			}
 		}
+		dcount[x] = dc;
+		vcount[x] = vc;
+	}
 }
 
 static void DoAYSQHQ(int x) {
@@ -195,7 +210,7 @@ static void DoAYSQHQ(int x) {
 
 	if (!(sreg[0x7] & (1 << x))) {
 		for (V = CAYBC[x]; V < SOUNDTS; V++) {
-			if (dcount[x])
+			if (dcount[x] & 1)
 				WaveHi[V] += amp;
 			vcount[x]--;
 			if (vcount[x] <= 0) {
@@ -276,7 +291,10 @@ static void Mapper69_ESI(void) {
 /* SUNSOFT-5/FME-7 Sound */
 
 static void M69Power(void) {
-	cmdreg = sndcmd = 0;
+	cmdreg = sndcmd = mirr = 0;
+	memset(preg, 0, sizeof(preg));
+	memset(creg, 0, sizeof(creg));
+	memset(sreg, 0, sizeof(sreg));
 	IRQCount = 0xFFFF;
 	IRQa = 0;
 	Sync();
@@ -306,7 +324,14 @@ static void M69IRQHook(int a) {
 }
 
 static void StateRestore(int version) {
+	int x;
 	if (sndcmd >= 14) sndcmd = 0;	/* sreg[] has 14 entries */
+	for (x = 0; x < 3; x++) {
+		dcount[x] &= 0x1F;
+		/* Low quality counts in finer steps. */
+		if (FSettings.soundq >= 1 && vcount[x] > (4096 << 4))
+			vcount[x] = 0;
+	}
 	Sync();
 }
 

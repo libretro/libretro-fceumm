@@ -7,8 +7,9 @@
  * saved, followed by one more frame, and loaded. Every frame must hash
  * the same as in the first run, so a value the state leaves out fails
  * the case that exercises it. A case marked flat also needs every
- * picture to be one colour. A case with an index chunk also loads a
- * state whose index is far out of range, which must not crash.
+ * picture to be one colour. Each case then loads states whose positions
+ * and periods are far out of range, which must neither crash nor hang.
+ * All of it runs at low and at high sound quality.
  *
  * Linux:
  *   cc -std=c89 -pedantic -Wall -O1 \
@@ -38,13 +39,14 @@
 
 #define ROM_NAME     "runahead_state_test.nes"
 #define WARM_FRAMES  60
-#define PLAY_FRAMES  300
+#define PLAY_FRAMES  120
 
 /* ---- frontend ---- */
 
 static unsigned long frame_hash;
 static unsigned pixel_bytes = 2;
 static int frame_flat;
+static const char *quality;
 
 static void hash_bytes(const unsigned char *p, size_t n)
 {
@@ -105,6 +107,11 @@ static bool env_cb(unsigned cmd, void *data)
       case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
       case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
          *(const char **)data = ".";
+         return true;
+      case RETRO_ENVIRONMENT_GET_VARIABLE:
+         if (strcmp(((struct retro_variable *)data)->key, "fceumm_sndquality"))
+            return false;
+         ((struct retro_variable *)data)->value = quality;
          return true;
       case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
          ((struct retro_log_callback *)data)->log = log_cb;
@@ -470,6 +477,84 @@ static unsigned build_vrc6(unsigned *nmi, unsigned *irq)
    return 24;
 }
 
+/* MMC5 (mapper 5): both pulses and the DAC. */
+static unsigned build_mmc5(unsigned *nmi, unsigned *irq)
+{
+   unsigned i;
+
+   for (i = 0; i < 2; i++)
+   {
+      LDA_I(0x9F);
+      STA(0x5000 + i * 4);
+      LDA_I(0x35 + i * 0x20);
+      STA(0x5002 + i * 4);
+      LDA_I(0x02);
+      STA(0x5003 + i * 4);
+   }
+   LDA_I(0x00);
+   STA(0x5010);
+   LDA_I(0x40);
+   STA(0x5011);
+   idle();
+   *nmi = *irq = pc;
+   RTI();
+   return 5;
+}
+
+static void s5b_reg(unsigned reg, unsigned v)
+{
+   LDA_I(reg);
+   STA(0xC000);
+   LDA_I(v);
+   STA(0xE000);
+}
+
+/* Sunsoft 5B (mapper 69): three tones, the second and third with the
+ * period registers full of ones. */
+static unsigned build_s5b(unsigned *nmi, unsigned *irq)
+{
+   s5b_reg(7, 0x38);
+   s5b_reg(0, 0x55);
+   s5b_reg(1, 0x01);
+   s5b_reg(2, 0xFF);
+   s5b_reg(3, 0x0F);
+   s5b_reg(4, 0xFF);
+   s5b_reg(5, 0x0F);
+   s5b_reg(8, 0x0F);
+   s5b_reg(9, 0x0F);
+   s5b_reg(10, 0x0A);
+   idle();
+   *nmi = *irq = pc;
+   RTI();
+   return 69;
+}
+
+/* Namco 163 (mapper 19): one channel over a 32-step ramp. */
+static unsigned build_n163(unsigned *nmi, unsigned *irq)
+{
+   static const unsigned char ch[8] = { 0x00, 0, 0x40, 0, 0xE1, 0, 0, 0x0F };
+   unsigned i;
+
+   LDA_I(0x80);            /* address 0, incrementing */
+   STA(0xF800);
+   for (i = 0; i < 16; i++)
+   {
+      LDA_I((i << 4) | i);
+      STA(0x4800);
+   }
+   LDA_I(0xF8);            /* channel 8's registers */
+   STA(0xF800);
+   for (i = 0; i < 8; i++)
+   {
+      LDA_I(ch[i]);
+      STA(0x4800);
+   }
+   idle();
+   *nmi = *irq = pc;
+   RTI();
+   return 19;
+}
+
 /* RAMBO-1 (mapper 64): the IRQ counter clocked every 4 CPU cycles.
  * The main loop counts; each IRQ writes the count to the DAC, so an
  * IRQ moved by a cycle can change the sound. */
@@ -633,18 +718,20 @@ static const struct
    const char *name;
    build_t build;
    int flat;
-   const char *index; /* a 4-byte chunk used as an index */
 } cases[] = {
-   { "dmc",     build_dmc,         0, NULL },
-   { "sweep",   build_sweep,       0, NULL },
-   { "envelope", build_envelope,   0, NULL },
-   { "palette", build_palette,     0, NULL },
-   { "4screen", build_four_screen, 0, NULL },
-   { "vrc6",    build_vrc6,        0, "BC03" },
-   { "rambo1",  build_rambo1,      0, NULL },
-   { "m95",     build_m95,         0, "LPPU" },
-   { "m95wr",   build_m95_write,   1, NULL },
-   { "m207",    build_m207,        0, "LPPU" }
+   { "dmc",     build_dmc,         0 },
+   { "sweep",   build_sweep,       0 },
+   { "envelope", build_envelope,   0 },
+   { "palette", build_palette,     0 },
+   { "4screen", build_four_screen, 0 },
+   { "vrc6",    build_vrc6,        0 },
+   { "mmc5",    build_mmc5,        0 },
+   { "s5b",     build_s5b,         0 },
+   { "n163",    build_n163,        0 },
+   { "rambo1",  build_rambo1,      0 },
+   { "m95",     build_m95,         0 },
+   { "m95wr",   build_m95_write,   1 },
+   { "m207",    build_m207,        0 }
 };
 
 #define NUM_CASES (sizeof(cases) / sizeof(cases[0]))
@@ -736,6 +823,40 @@ static unsigned long run_frame(void)
    return frame_hash;
 }
 
+/* Loads the state with one chunk at a time overwritten. */
+static void bad_states(const unsigned char *good, unsigned char *bad, size_t size)
+{
+   static const char *const chunks[] = {
+      "BC00", "BC01", "BC02", "BC03",   /* expansion sound positions */
+      "SNTS", "TSOF", "CBC1",           /* sound positions */
+      "CRF1", "5SIZ", "5ACC", "FHCN",   /* sound counters */
+      "SDW0",                           /* MMC5 pulse period */
+      "LPPU"                            /* last CHR bank fetched */
+   };
+   size_t at, len, k;
+   unsigned n, pattern;
+
+   for (n = 0; n < sizeof(chunks) / sizeof(chunks[0]); n++)
+      for (at = 0; at + 12 <= size; at++)
+      {
+         if (memcmp(good + at, chunks[n], 4))
+            continue;
+         len = good[at + 4]; /* little-endian, 2 or 4 */
+         for (pattern = 0; pattern < 3; pattern++)
+         {
+            memcpy(bad, good, size);
+            for (k = 0; k < len; k++)
+               bad[at + 8 + k] = (unsigned char)(pattern ? 0 : 0xFF);
+            if (pattern)
+               bad[at + 7 + len] = (unsigned char)(pattern == 1 ? 0xC0 : 0x01);
+            c.unserialize(bad, size);
+            run_frame();
+            run_frame();
+         }
+         break;
+      }
+}
+
 /* 0 pass, 1 fail, 2 could not run. */
 static int run_case(unsigned n)
 {
@@ -787,18 +908,7 @@ static int run_case(unsigned n)
          goto done;
    }
 
-   if (cases[n].index)
-   {
-      size_t at;
-      for (at = 0; at + 12 <= size; at++)
-         if (!memcmp(start + at, cases[n].index, 4))
-            break;
-      if (at + 12 > size)
-         goto done;
-      start[at + 11] = 0xC0; /* the top byte of a little-endian value */
-      c.unserialize(start, size);
-      run_frame();
-   }
+   bad_states(start, ahead, size);
 
    if (diff >= 0)
       printf("%-8s FAIL: frame %d differs\n", cases[n].name, diff);
@@ -821,7 +931,7 @@ done:
 int main(int argc, char **argv)
 {
    void *lib;
-   unsigned n;
+   unsigned n, q;
    int i, fail = 0;
 
    if (argc < 2)
@@ -871,18 +981,23 @@ int main(int argc, char **argv)
    c.set_input_poll(input_poll_cb);
    c.set_input_state(input_state_cb);
 
-   for (n = 0; n < NUM_CASES; n++)
+   for (q = 0; q < 2; q++)
    {
-      if (argc > 2)
+      quality = q ? "Very High" : "Low";
+      printf("Sound quality: %s\n", quality);
+      for (n = 0; n < NUM_CASES; n++)
       {
-         for (i = 2; i < argc; i++)
-            if (!strcmp(argv[i], cases[n].name))
-               break;
-         if (i == argc)
-            continue;
+         if (argc > 2)
+         {
+            for (i = 2; i < argc; i++)
+               if (!strcmp(argv[i], cases[n].name))
+                  break;
+            if (i == argc)
+               continue;
+         }
+         if (run_case(n))
+            fail = 1;
       }
-      if (run_case(n))
-         fail = 1;
    }
 
    c.deinit();

@@ -179,11 +179,10 @@ static void VRC6Close(void) {
 
 static void StateRestore(int version) {
 	int x;
-	/* Where each channel's next span starts in the sound buffer: past a
-	 * frame's end by no more than the filters keep. */
+	/* Low quality counts in finer steps. */
 	for (x = 0; x < 3; x++)
-		if (cvbc[x] < 0 || cvbc[x] > 1025)
-			cvbc[x] = 0;
+		if (FSettings.soundq >= 1 && vcount[x] > (4096 << 1))
+			vcount[x] = 0;
 	Sync();
 }
 

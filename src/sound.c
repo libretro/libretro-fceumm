@@ -1503,8 +1503,22 @@ void FCEUSND_LoadState(int version) {
 	LoadDMCPeriod(DMCFormat & 0xF);
 	RawDALatch &= 0x7F;
 	DMCAddress &= 0x7FFF;
+	if (DMCSize < 0 || DMCSize > 0xFF1)
+		DMCSize = 0;
+	if (DMCacc < 1 || DMCacc > 0x1AC)
+		DMCacc = 1;
+	if (fhcnt < 1 || fhcnt > fhinc * 2)
+		fhcnt = fhinc;
+	curfreq[0] &= 0x7FF;
+	curfreq[1] &= 0x7FF;
 
 	/* minimal validation */
+	/* A frame's cycles on top of these must fit WaveHi. */
+	if (soundtsoffs > 2048 || sound_timestamp > 2048)
+	{
+		soundtsoffs = 0;
+		x6502_sound_lag = timestamp;
+	}
 	for (i = 0; i < 5; i++)
 	{
 		uint32_t BC_max = 15;
@@ -1517,11 +1531,19 @@ void FCEUSND_LoadState(int version) {
 		{
 			BC_max = 485;
 		}
+		/* No channel is ahead of the time its next span ends at. */
+		if (FSettings.soundq >= 1 && BC_max > SOUNDTS)
+		{
+			BC_max = SOUNDTS;
+		}
 		if (/* ChannelBC[i] < 0 || */ ChannelBC[i] > BC_max)
 		{
 			ChannelBC[i] = 0;
 		}
 	}
+	/* Expansion sound is filled up to the same point. */
+	if (GameExpSound.HiSync)
+		GameExpSound.HiSync(ChannelBC[0]);
 	for (i = 0; i < 4; i++)
 	{
 		if (wlcount[i] < 0 || wlcount[i] > 2048)
@@ -1537,11 +1559,6 @@ void FCEUSND_LoadState(int version) {
 		}
 	}
 
-	if (soundtsoffs + sound_timestamp >= soundtsinc)
-	{
-		soundtsoffs = 0;
-		x6502_sound_lag = timestamp;
-	}
 	if (tristep > 32)
 	{
 		tristep &= 0x1F;

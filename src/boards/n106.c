@@ -176,7 +176,6 @@ static DECLFW(Mapper19_write) {
 					NamcoSoundHack();
 					GameExpSound.Fill = NamcoSound;
 					GameExpSound.HiFill = DoNamcoSoundHQ;
-					GameExpSound.HiSync = SyncHQ;
 				}
 				FixCache(dopol, V);
 			}
@@ -387,6 +386,10 @@ static void Mapper19_StateRestore(int version) {
 	FixCRR();
 	for (x = 0x40; x < 0x80; x++)
 		FixCache(x, IRAM[x]);
+	/* Low quality counts in finer steps. */
+	for (x = 0; x < 8; x++)
+		if (vcount[x] < 0 || (FSettings.soundq >= 1 && vcount[x] >= 8 * 15))
+			vcount[x] = 0;
 }
 
 static void M19SC(void) {
@@ -396,6 +399,7 @@ static void M19SC(void) {
 
 void Mapper19_ESI(void) {
 	GameExpSound.RChange = M19SC;
+	GameExpSound.HiSync = SyncHQ;
 	memset(vcount, 0, sizeof(vcount));
 	memset(PlayIndex, 0, sizeof(PlayIndex));
 	CVBC = 0;
