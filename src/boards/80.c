@@ -25,7 +25,7 @@ static uint8_t preg[3], creg[6], isExMirr;
 static uint8_t mirr, cmd, wram_enable, wram[256];
 static uint8_t mcache[8];
 static uint32_t lastppu;
-static int8_t lastmirr = -1;	/* the mirroring the last CHR fetch set */
+static uint8_t lastmirr;	/* the nametable in effect, always mcache[lastppu] */
 
 static SFORMAT StateRegs80[] =
 {
@@ -44,7 +44,6 @@ static SFORMAT StateRegs95[] =
 	{ creg, 6, "CREG" },
 	{ mcache, 8, "MCCH" },
 	{ &lastppu, 4 | FCEUSTATE_RLSB, "LPPU" },
-	{ &lastmirr, 1, "LMIR" },
 	{ 0 }
 };
 
@@ -54,7 +53,6 @@ static SFORMAT StateRegs207[] =
 	{ creg, 6, "CREG" },
 	{ mcache, 8, "MCCH" },
 	{ &lastppu, 4 | FCEUSTATE_RLSB, "LPPU" },
-	{ &lastmirr, 1, "LMIR" },
 	{ 0 }
 };
 
@@ -70,7 +68,8 @@ static void Sync(void) {
 	setchr1(0x1800, creg[4]);
 	setchr1(0x1C00, creg[5]);
 	if (isExMirr) {
-		setmirror(MI_0 + mcache[lastppu]);
+		lastmirr = mcache[lastppu];
+		setmirror(MI_0 + lastmirr);
 	} else
 		setmirror(mirr);
 }
@@ -125,7 +124,7 @@ static DECLFW(M95Write) {
 }
 
 static void FP_FASTAPASS(1) MExMirrPPU(uint32_t A) {
-	int8_t curmirr;
+	uint8_t curmirr;
 	if (A < 0x2000) {
 		lastppu = A >> 10;
 		curmirr = mcache[lastppu];
@@ -137,6 +136,9 @@ static void FP_FASTAPASS(1) MExMirrPPU(uint32_t A) {
 }
 
 static void M80Power(void) {
+	memset(preg, 0, sizeof(preg));
+	memset(creg, 0, sizeof(creg));
+	mirr = 0;
 	wram_enable = 0xFF;
 	Sync();
 	SetReadHandler(0x7F00, 0x7FFF, M80RamRead);
@@ -146,23 +148,29 @@ static void M80Power(void) {
 }
 
 static void M207Power(void) {
-	mcache[0] = mcache[1] = mcache[2] = mcache[3] = 0;
-	mcache[4] = mcache[5] = mcache[6] = mcache[7] = 0;
+	memset(preg, 0, sizeof(preg));
+	memset(creg, 0, sizeof(creg));
+	memset(mcache, 0, sizeof(mcache));
+	lastppu = 0;
 	Sync();
 	SetWriteHandler(0x7EF0, 0x7EFF, M80Write);
 	SetReadHandler(0x8000, 0xFFFF, CartBR);
 }
 
 static void M95Power(void) {
+	memset(preg, 0, sizeof(preg));
+	memset(creg, 0, sizeof(creg));
+	memset(mcache, 0, sizeof(mcache));
+	lastppu = 0;
 	preg[2] = ~1;
-	mcache[0] = mcache[1] = mcache[2] = mcache[3] = 0;
-	mcache[4] = mcache[5] = mcache[6] = mcache[7] = 0;
+	cmd = 0;
 	Sync();
 	SetWriteHandler(0x8000, 0xFFFF, M95Write);
 	SetReadHandler(0x8000, 0xFFFF, CartBR);
 }
 
 static void StateRestore(int version) {
+	lastppu &= 7;	/* an index into mcache */
 	Sync();
 }
 

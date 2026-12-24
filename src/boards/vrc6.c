@@ -51,7 +51,6 @@ static int32_t cvbc[3];
 static int32_t vcount[3];
 static int32_t dcount[3];
 static int32_t phaseacc;
-static uint32_t duff;	/* the saw's output, held between its steps */
 
 static SFORMAT SStateRegs[] =
 {
@@ -76,7 +75,6 @@ static SFORMAT SStateRegs[] =
 	{ &vcount[1], 4 | FCEUSTATE_RLSB, "VCT1" },
 	{ &vcount[2], 4 | FCEUSTATE_RLSB, "VCT2" },
 	{ &phaseacc, 4 | FCEUSTATE_RLSB, "ACCU" },
-	{ &duff, 4 | FCEUSTATE_RLSB, "SAWO" },
 	{ 0 }
 };
 
@@ -146,6 +144,12 @@ static DECLFW(VRC6Write) {
 }
 
 static void VRC6Power(void) {
+	memset(prg, 0, sizeof(prg));
+	memset(chr, 0, sizeof(chr));
+	memset(vpsg1, 0, sizeof(vpsg1));
+	memset(vpsg2, 0, sizeof(vpsg2));
+	mirr = IRQLatch = IRQa = IRQd = 0;
+	IRQCount = CycleCount = 0;
 	Sync();
 	SetReadHandler(0x6000, 0xFFFF, CartBR);
 	SetWriteHandler(0x6000, 0x7FFF, CartBW);
@@ -174,6 +178,12 @@ static void VRC6Close(void) {
 }
 
 static void StateRestore(int version) {
+	int x;
+	/* Where each channel's next span starts in the sound buffer: past a
+	 * frame's end by no more than the filters keep. */
+	for (x = 0; x < 3; x++)
+		if (cvbc[x] < 0 || cvbc[x] > 1025)
+			cvbc[x] = 0;
 	Sync();
 }
 
@@ -238,6 +248,9 @@ static void DoSawV(void) {
 
 	if (vpsg2[2] & 0x80) {
 		uint32_t freq3;
+		/* The output held since the last step. */
+		uint32_t duff = GetExpOutput(SND_VRC6,
+			(((phaseacc >> 3) & 0x1f) << 4) * 6 / 8);
 
 		freq3 = (vpsg2[1] + ((vpsg2[2] & 15) << 8) + 1);
 

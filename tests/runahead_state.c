@@ -6,7 +6,9 @@
  * plays the same frames again the way run-ahead does: each frame is run,
  * saved, followed by one more frame, and loaded. Every frame must hash
  * the same as in the first run, so a value the state leaves out fails
- * the case that exercises it.
+ * the case that exercises it. A case marked flat also needs every
+ * picture to be one colour. A case with an index chunk also loads a
+ * state whose index is far out of range, which must not crash.
  *
  * Linux:
  *   cc -std=c89 -pedantic -Wall -O1 \
@@ -42,6 +44,7 @@
 
 static unsigned long frame_hash;
 static unsigned pixel_bytes = 2;
+static int frame_flat;
 
 static void hash_bytes(const unsigned char *p, size_t n)
 {
@@ -52,11 +55,18 @@ static void hash_bytes(const unsigned char *p, size_t n)
 
 static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)
 {
-   unsigned y;
+   const unsigned char *first = (const unsigned char *)data;
+   unsigned x, y;
    if (!data)
       return;
    for (y = 0; y < h; y++)
-      hash_bytes((const unsigned char *)data + y * pitch, (size_t)w * pixel_bytes);
+   {
+      const unsigned char *row = first + y * pitch;
+      hash_bytes(row, (size_t)w * pixel_bytes);
+      for (x = 0; x < w; x++)
+         if (memcmp(row + x * pixel_bytes, first, pixel_bytes))
+            frame_flat = 0;
+   }
 }
 
 static void audio_cb(int16_t l, int16_t r)
@@ -317,6 +327,45 @@ static unsigned build_sweep(unsigned *nmi, unsigned *irq)
    return 0;
 }
 
+/* Pulse 1 with a decaying envelope. Every other frame the NMI handler
+ * writes $4003 after the frame's last quarter-frame clock: the envelope
+ * restart is still pending when the frame ends. */
+static unsigned build_envelope(unsigned *nmi, unsigned *irq)
+{
+   unsigned odd;
+
+   LDA_I(0x40);            /* no frame IRQ */
+   STA(0x4017);
+   LDA_I(0x01);
+   STA(0x4015);
+   LDA_I(0xA3);            /* duty 2, halt, decay period 4 */
+   STA(0x4000);
+   LDA_I(0x00);            /* period $200 */
+   STA(0x4002);
+   LDA_I(0x02);
+   STA(0x4003);
+   wait_vblank();
+   wait_vblank();
+   LDA_I(0x80);
+   STA(0x2000);
+   idle();
+
+   *nmi = pc;
+   LDA(0x0010);
+   EOR_I(0x01);
+   STA(0x0010);
+   odd = branch_fwd(0xF0); /* beq */
+   LDA_I(0x80);            /* 5-step: quarter-frame clock now */
+   STA(0x4017);
+   delay(19);
+   LDA_I(0x02);
+   STA(0x4003);
+   land(odd);
+   *irq = pc;
+   RTI();
+   return 0;
+}
+
 /* Palette entry $3F04, which the picture never shows: each NMI copies
  * it to the backdrop, then stores the frame count in it. */
 static unsigned build_palette(unsigned *nmi, unsigned *irq)
@@ -357,6 +406,50 @@ static unsigned build_palette(unsigned *nmi, unsigned *irq)
    *irq = pc;
    RTI();
    return 0;
+}
+
+/* Mapper 99 is always four-screen, whatever the header says. Each NMI
+ * copies a byte of name table 2 to the backdrop, then stores the frame
+ * count in it. */
+static unsigned build_four_screen(unsigned *nmi, unsigned *irq)
+{
+   wait_vblank();
+   wait_vblank();
+   LDA_I(0x0A);            /* background on, nothing but backdrop */
+   STA(0x2001);
+   LDA_I(0x80);
+   STA(0x2000);
+   idle();
+
+   *nmi = pc;
+   LDA_I(0x28);
+   STA(0x2006);
+   LDA_I(0x00);
+   STA(0x2006);
+   LDA(0x2007);            /* fills the read buffer */
+   LDA(0x2007);
+   TAX();
+   LDA_I(0x3F);
+   STA(0x2006);
+   LDA_I(0x00);
+   STA(0x2006);
+   STX(0x2007);
+   LDA_I(0x28);
+   STA(0x2006);
+   LDA_I(0x00);
+   STA(0x2006);
+   INC(0x0010);
+   LDA(0x0010);
+   AND_I(0x3F);
+   STA(0x2007);
+   LDA_I(0x00);
+   STA(0x2006);
+   STA(0x2006);
+   STA(0x2005);
+   STA(0x2005);
+   *irq = pc;
+   RTI();
+   return 99;
 }
 
 /* VRC6 (mapper 24): the saw at its longest period, which holds each
@@ -410,8 +503,8 @@ static unsigned build_rambo1(unsigned *nmi, unsigned *irq)
 
 /* Mappers 95 and 207 take the mirroring from the CHR bank of each
  * pattern fetch: here banks 0-3 select nametable A, which is blank,
- * and bank 4 (sprites at $1000) nametable B, which is filled with
- * tile 1. The NMI handler moves the sprite pattern table between
+ * and bank 4 (sprites at $1000) nametable B, whose upper half is
+ * filled with tile 1. The NMI handler moves the sprite pattern table between
  * $0000 and $1000 every frame. A frame with sprites at $1000 ends on a
  * bank 4 fetch; the next one fetches from bank 0 only, and goes back
  * to nametable A only if it knows the last fetch selected B. */
@@ -433,7 +526,7 @@ static void mirror_test(unsigned mapper)
       LDA_I(0x20);         /* $0000 2 KiB bank 0, nametable B */
       STA(0x8001);
    }
-   vram_fill(0x2000, 0x01, 4);
+   vram_fill(0x2000, 0x01, 2);
    if (mapper == 207)
    {
       LDA_I(0x00);         /* nametable A */
@@ -492,6 +585,33 @@ static unsigned build_m95(unsigned *nmi, unsigned *irq)
    return 95;
 }
 
+/* Each NMI selects nametable A for bank 4, points the PPU address at
+ * that bank, then selects nametable B for it. The picture fetches from
+ * bank 0 only, so it shows nametable A, which is blank. */
+static unsigned build_m95_write(unsigned *nmi, unsigned *irq)
+{
+   mirror_test(95);
+   *nmi = pc;
+   LDA_I(0x02);
+   STA(0x8000);
+   LDA_I(0x04);
+   STA(0x8001);
+   LDA_I(0x10);
+   STA(0x2006);
+   LDA_I(0x00);
+   STA(0x2006);
+   LDA_I(0x24);
+   STA(0x8001);
+   LDA_I(0x00);
+   STA(0x2006);
+   STA(0x2006);
+   STA(0x2005);
+   STA(0x2005);
+   *irq = pc;
+   RTI();
+   return 95;
+}
+
 static unsigned build_m207(unsigned *nmi, unsigned *irq)
 {
    mirror_test(207);
@@ -512,14 +632,19 @@ static const struct
 {
    const char *name;
    build_t build;
+   int flat;
+   const char *index; /* a 4-byte chunk used as an index */
 } cases[] = {
-   { "dmc",     build_dmc     },
-   { "sweep",   build_sweep   },
-   { "palette", build_palette },
-   { "vrc6",    build_vrc6    },
-   { "rambo1",  build_rambo1  },
-   { "m95",     build_m95     },
-   { "m207",    build_m207    }
+   { "dmc",     build_dmc,         0, NULL },
+   { "sweep",   build_sweep,       0, NULL },
+   { "envelope", build_envelope,   0, NULL },
+   { "palette", build_palette,     0, NULL },
+   { "4screen", build_four_screen, 0, NULL },
+   { "vrc6",    build_vrc6,        0, "BC03" },
+   { "rambo1",  build_rambo1,      0, NULL },
+   { "m95",     build_m95,         0, "LPPU" },
+   { "m95wr",   build_m95_write,   1, NULL },
+   { "m207",    build_m207,        0, "LPPU" }
 };
 
 #define NUM_CASES (sizeof(cases) / sizeof(cases[0]))
@@ -618,7 +743,7 @@ static int run_case(unsigned n)
    struct retro_game_info gi;
    unsigned char *start = NULL, *ahead = NULL;
    size_t size;
-   int i, diff = -1, ret = 2;
+   int i, diff = -1, mixed = -1, ret = 2;
 
    if (!write_rom(ROM_NAME, cases[n].build))
    {
@@ -642,7 +767,12 @@ static int run_case(unsigned n)
    if (!size || !start || !ahead || !c.serialize(start, size))
       goto done;
    for (i = 0; i < PLAY_FRAMES; i++)
-      plain[i] = run_frame();
+   {
+      frame_flat = 1;
+      plain[i]   = run_frame();
+      if (cases[n].flat && !frame_flat && mixed < 0)
+         mixed = i;
+   }
 
    if (!c.unserialize(start, size))
       goto done;
@@ -657,11 +787,26 @@ static int run_case(unsigned n)
          goto done;
    }
 
-   if (diff < 0)
-      printf("%-8s PASS\n", cases[n].name);
-   else
+   if (cases[n].index)
+   {
+      size_t at;
+      for (at = 0; at + 12 <= size; at++)
+         if (!memcmp(start + at, cases[n].index, 4))
+            break;
+      if (at + 12 > size)
+         goto done;
+      start[at + 11] = 0xC0; /* the top byte of a little-endian value */
+      c.unserialize(start, size);
+      run_frame();
+   }
+
+   if (diff >= 0)
       printf("%-8s FAIL: frame %d differs\n", cases[n].name, diff);
-   ret = diff >= 0;
+   if (mixed >= 0)
+      printf("%-8s FAIL: frame %d is not one colour\n", cases[n].name, mixed);
+   ret = diff >= 0 || mixed >= 0;
+   if (!ret)
+      printf("%-8s PASS\n", cases[n].name);
 
 done:
    if (ret == 2)

@@ -166,6 +166,8 @@ static DECLFW(RAMBO1_Write) {
 
 static void RAMBO1Power(void) {
 	cmd = mirr = 0;
+	rmode = IRQmode = IRQCount = IRQa = IRQLatch = 0;
+	smallcount = 0;
 	regs[0] = regs[1] = regs[2] = regs[3] = regs[4] = regs[5] = ~0;
 	regs[6] = regs[7] = regs[8] = regs[9] = regs[10] = ~0;
 	Sync();

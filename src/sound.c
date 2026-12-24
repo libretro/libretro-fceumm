@@ -1242,6 +1242,9 @@ void FCEUSND_Power(void) {
 	memset(Wave, 0, sizeof(Wave));
 	memset(WaveHi, 0, sizeof(WaveHi));
 	memset(&EnvUnits, 0, sizeof(EnvUnits));
+	memset(SweepCount, 0, sizeof(SweepCount));
+	memset(sweepReload, 0, sizeof(sweepReload));
+	DMCDMABuf = 0;
 
 	for (x = 0; x < 5; x++)
 		ChannelBC[x] = 0;
@@ -1448,6 +1451,9 @@ SFORMAT FCEUSND_STATEINFO[] = {
 	{ &RawDALatch, 1, "RWDA" },
 	{ &DMCDMABuf, 1, "5DBF" },
 	{ sweepReload, 2, "SWRL" },
+	{ &EnvUnits[0].reloaddec, 4 | FCEUSTATE_RLSB, "E0RL" },
+	{ &EnvUnits[1].reloaddec, 4 | FCEUSTATE_RLSB, "E1RL" },
+	{ &EnvUnits[2].reloaddec, 4 | FCEUSTATE_RLSB, "E2RL" },
 
 	/* these are important for smooth sound after loading state */
 	{ &sqacc[0], sizeof(sqacc[0]) | FCEUSTATE_RLSB, "SAC1" },
