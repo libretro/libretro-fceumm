@@ -31,10 +31,13 @@
 static uint8_t *WRAM;
 static uint32_t WRAMSIZE;
 static uint8_t reg[8];
+static uint16_t prg16[2];	/* the banks mapped, which mode 1 leaves alone */
 static uint8_t eeprom_data[512];
 static SFORMAT StateRegs[] =
 {
         { reg,           8, "REGS" },
+        { &prg16[0], 2 | FCEUSTATE_RLSB, "PRG0" },
+        { &prg16[1], 2 | FCEUSTATE_RLSB, "PRG1" },
         { eeprom_data, 512, "EEPR" },
         { 0 }
 };
@@ -46,25 +49,30 @@ static void sync()
    switch (reg[0] >>5 &2 | reg[0] >>4 &1)
    {
       case 0: /* UNROM-512 */
-         setprg16(0x8000, prgHigh | prgLow);
-         setprg16(0xC000, prgHigh |   0x1F);
+         prg16[0] = prgHigh | prgLow;
+         prg16[1] = prgHigh |   0x1F;
          break;
       case 1: /* Open Bus on Yancheng cy2000-3 PCB, expansion cartridge on the Dongda PEC-9588 */
          break;
       case 2: /* UNROM-448+64. Very strange mode, used for the LOGO program on the Dongda PEC-9588 */
-         setprg16(0x8000, prgHigh | prgLow);
-         setprg16(0xC000, prgHigh |(prgLow >=0x1C? 0x1C: 0x1E));
+         prg16[0] = prgHigh | prgLow;
+         prg16[1] = prgHigh |(prgLow >=0x1C? 0x1C: 0x1E);
          break;
       case 3: /* UNROM-128 or BNROM */
          if (prgLow &0x10)
          {
-            setprg16(0x8000, prgHigh | prgLow <<1 &0x10 | prgLow &0x0F);
-            setprg16(0xC000, prgHigh | prgLow <<1 &0x10 |         0x0F);
+            prg16[0] = prgHigh | prgLow <<1 &0x10 | prgLow &0x0F;
+            prg16[1] = prgHigh | prgLow <<1 &0x10 |         0x0F;
          }
          else
-            setprg32(0x8000, prgHigh >>1 | prgLow);
+         {
+            prg16[0] = (prgHigh >>1 | prgLow) <<1;
+            prg16[1] = prg16[0] | 1;
+         }
          break;
    }
+   setprg16(0x8000, prg16[0]);
+   setprg16(0xC000, prg16[1]);
    setprg8r(0x10, 0x6000, 0);
 
    setchr8(0);

@@ -26,6 +26,7 @@
 static uint8_t *WRAM;
 static uint32_t WRAMSIZE;
 static uint16_t latch[2];
+static uint16_t latchE;	/* latch[0] of the last mode that mapped $E000 */
 static uint8_t submapper;
 
 static void SetWRAM(uint16_t A) {
@@ -37,6 +38,7 @@ static DECLFW(Mapper452_WriteLatch);
 static void Mapper452_Sync(void) {
 	SetWriteHandler(0x8000, 0xFFFF, Mapper452_WriteLatch);
 	if (submapper ==1) {
+		if ((latch[0] &0xF000) !=0xA000) latchE =latch[0];
 		switch(latch[0] &0xF000) {
 		case 0xA000:
 			setprg16(0x8000, latch[0] >>1);
@@ -105,7 +107,7 @@ static void Mapper452_Reset(void) {
 }
 
 static void Mapper452_Power(void) {
-	latch[0] =latch[1] =0;
+	latch[0] =latch[1] =latchE =0;
 	SetReadHandler(0x6000, 0xFFFF, CartBR);
 	Mapper452_Sync();
 	FCEU_CheatAddRAM(WRAMSIZE >> 10, 0x6000, WRAM);
@@ -118,6 +120,10 @@ static void Mapper452_Close(void) {
 }
 
 static void StateRestore(int version) {
+	uint16_t last =latch[0];
+	latch[0] =latchE;
+	Mapper452_Sync();
+	latch[0] =last;
 	Mapper452_Sync();
 }
 
@@ -133,4 +139,5 @@ void Mapper452_Init(CartInfo *info) {
 	SetupCartPRGMapping(0x10, WRAM, WRAMSIZE, 1);
 	AddExState(WRAM, WRAMSIZE, 0, "WRAM");
 	AddExState(&latch, 4, 0, "LATC");
+	AddExState(&latchE, 2, 1, "LATE");
 }

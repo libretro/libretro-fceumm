@@ -342,7 +342,9 @@ extern int zapper_sensor_invert_option;
 const char *GetKeyboard(void); /* used by src/boards/transformer.c */
 const char * GetKeyboard(void)
 {
-   return "";
+   /* One byte per scancode: no key is down. */
+   static const char keys[256] = { 0 };
+   return keys;
 }
 
 /* An 8-bit channel narrowed by 'e' bits, rounded to nearest; e = 0

@@ -53,11 +53,20 @@ static void BMCK3006PW(uint32_t A, uint8_t V) {
 	}
 }
 
+static void BMCK3006SetRead(void) {
+	if (submapper == 2 || submapper == 3) SetReadHandler(0x8000, 0xFFFF, EXPREGS[0] &0x80? readPad: CartBR);
+}
+
 static DECLFW(BMCK3006Write) {
 	EXPREGS[0] = A &0xFF;
 	FixMMC3PRG(MMC3_cmd);
 	FixMMC3CHR(MMC3_cmd);
-	if (submapper == 2 || submapper == 3) SetReadHandler(0x8000, 0xFFFF, EXPREGS[0] &0x80? readPad: CartBR);
+	BMCK3006SetRead();
+}
+
+static void BMCK3006Restore(int version) {
+	GenMMC3Restore(version);
+	BMCK3006SetRead();
 }
 
 static void BMCK3006Reset(void) {
@@ -79,5 +88,6 @@ void BMCK3006_Init(CartInfo *info) {
 	cwrap = BMCK3006CW;
 	info->Power = BMCK3006Power;
 	info->Reset = BMCK3006Reset;
+	GameStateRestore = BMCK3006Restore;
 	AddExState(EXPREGS, 2, 0, "EXPR");
 }

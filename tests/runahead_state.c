@@ -34,7 +34,10 @@
  * pseudo-random values to the board's registers, and run-ahead must give
  * the pictures, sound and RAM that plain play does. The number of the
  * board is printed before it runs, so a crash names it. It takes about
- * half a minute for all of them. */
+ * half a minute for all of them. "submappers [first [last]]" does the
+ * same for submappers 1 to 15, passing over those that play like
+ * submapper 0, and "unif src/unif.c [name ...]" for the UNIF boards that
+ * file lists. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1276,30 +1279,79 @@ static unsigned long board_frame(void)
    return frame_hash;
 }
 
-static int run_board(unsigned mapper)
+static int write_ines(unsigned mapper, unsigned submapper)
 {
-   unsigned long plain[BOARD_FRAMES];
-   struct retro_game_info gi;
-   unsigned char *start, *ahead;
-   size_t size;
-   int i, diff = -1;
-
    memset(board_rom, 0, 16);
    memcpy(board_rom, "NES\x1A", 4);
    board_rom[4]  = BOARD_PRG / 0x4000;
    board_rom[5]  = BOARD_CHR / 0x2000;
    board_rom[6]  = (unsigned char)((mapper & 0x0F) << 4 | 1);
    board_rom[7]  = (unsigned char)((mapper & 0xF0) | 0x08);
-   board_rom[8]  = (unsigned char)(mapper >> 8);
+   board_rom[8]  = (unsigned char)(submapper << 4 | mapper >> 8);
    board_rom[10] = 0x07;   /* 8 KiB of PRG RAM */
-   if (!write_file(ROM_NAME, board_rom, sizeof(board_rom)))
-      return 1;
+   return write_file(ROM_NAME, board_rom, sizeof(board_rom));
+}
 
-   printf("board %u\r", mapper);
-   fflush(stdout);
+static int unif_chunk(FILE *f, const char *id, const void *data, unsigned long size)
+{
+   unsigned char head[8];
+   memcpy(head, id, 4);
+   head[4] = (unsigned char)size;
+   head[5] = (unsigned char)(size >> 8);
+   head[6] = (unsigned char)(size >> 16);
+   head[7] = (unsigned char)(size >> 24);
+   return fwrite(head, 1, 8, f) == 8 && fwrite(data, 1, size, f) == size;
+}
+
+static int write_unif(const char *name)
+{
+   static const unsigned char head[32] = { 'U', 'N', 'I', 'F', 7 };
+   static const unsigned char vertical = 1;
+   char mapr[80];
+   int ok;
+   FILE *f = fopen(ROM_NAME, "wb");
+   if (!f)
+      return 0;
+   sprintf(mapr, "UNL-%.70s", name);
+   ok = fwrite(head, 1, sizeof(head), f) == sizeof(head)
+      && unif_chunk(f, "MAPR", mapr, (unsigned long)strlen(mapr) + 1)
+      && unif_chunk(f, "MIRR", &vertical, 1)
+      && unif_chunk(f, "PRG0", board_rom + 16, BOARD_PRG)
+      && unif_chunk(f, "CHR0", board_rom + 16 + BOARD_PRG, BOARD_CHR);
+   return fclose(f) == 0 && ok;
+}
+
+static int load_board(void)
+{
+   struct retro_game_info gi;
    memset(&gi, 0, sizeof(gi));
    gi.path = ROM_NAME;
-   if (!c.load_game(&gi))
+   return c.load_game(&gi);
+}
+
+/* A hash of the image's first frames, 0 if there is no such board. */
+static unsigned long board_start(void)
+{
+   unsigned long h = 1;
+   int i;
+   if (!load_board())
+      return 0;
+   for (i = 0; i < 8; i++)
+      h = (h * 31 + board_frame()) & 0xFFFFFFFFUL;
+   c.unload_game();
+   return h | 1;
+}
+
+static int run_board(const char *name)
+{
+   unsigned long plain[BOARD_FRAMES];
+   unsigned char *start, *ahead;
+   size_t size;
+   int i, diff = -1;
+
+   printf("board %s\n", name);
+   fflush(stdout);
+   if (!load_board())
       return 0;            /* no such board */
 
    for (i = 0; i < BOARD_FRAMES; i++)
@@ -1327,29 +1379,76 @@ static int run_board(unsigned mapper)
    free(start);
    free(ahead);
    if (diff >= 0)
-      printf("board %u FAIL: frame %d differs\n", mapper, diff);
+      printf("board %s FAIL: frame %d differs\n", name, diff);
    return diff >= 0;
 }
 
-static int run_boards(unsigned first, unsigned last)
+static int run_boards(unsigned first, unsigned last, int submappers)
 {
-   /* These keep the last mapping in bank modes they do not define, which
-    * the program selects. 20 is the disk system. */
-   static const unsigned skip[] = { 20, 164, 176, 369, 523 };
+   char name[32];
    unsigned m, i;
    int fail = 0;
 
-   quality = "Low";
-   build_boards();
    for (m = first; m <= last; m++)
    {
-      for (i = 0; i < sizeof(skip) / sizeof(skip[0]); i++)
-         if (m == skip[i])
+      unsigned long base;
+      if (m == DISK_MAPPER)
+         continue;
+      if (!submappers)
+      {
+         sprintf(name, "%u", m);
+         if (!write_ines(m, 0) || run_board(name))
+            fail = 1;
+         continue;
+      }
+      printf("board %u\n", m);
+      fflush(stdout);
+      if (!write_ines(m, 0))
+         return 1;
+      base = board_start();
+      for (i = 1; i < 16 && base; i++)
+      {
+         sprintf(name, "%u.%u", m, i);
+         if (!write_ines(m, i))
+            return 1;
+         printf("board %s\n", name);
+         fflush(stdout);
+         if (board_start() != base && run_board(name))
+            fail = 1;
+      }
+   }
+   return fail;
+}
+
+/* The names are the first strings of the rows of unif.c's board table. */
+static int run_unif(const char *source, int count, char **names)
+{
+   char line[256], name[64];
+   int i, table = 0, fail = 0;
+   FILE *f = fopen(source, "r");
+
+   if (!f)
+   {
+      fprintf(stderr, "cannot read %s\n", source);
+      return 1;
+   }
+   while (fgets(line, sizeof(line), f))
+   {
+      if (strstr(line, "bmap[] ="))
+         table = 1;
+      else if (strstr(line, "};"))
+         table = 0;
+      if (!table || sscanf(line, " { \"%63[^\"]\"", name) != 1)
+         continue;
+      for (i = 0; i < count; i++)
+         if (!strcmp(names[i], name))
             break;
-      if (i == sizeof(skip) / sizeof(skip[0]) && run_board(m))
+      if (count && i == count)
+         continue;
+      if (!write_unif(name) || run_board(name))
          fail = 1;
    }
-   remove(ROM_NAME);
+   fclose(f);
    return fail;
 }
 
@@ -1364,7 +1463,9 @@ int main(int argc, char **argv)
       fprintf(stderr, "usage: %s core [case ...]\n", argv[0]);
       return 2;
    }
-   boards = argc > 2 && !strcmp(argv[2], "boards");
+   boards = argc > 2 && (!strcmp(argv[2], "boards")
+         || !strcmp(argv[2], "submappers")
+         || (argc > 3 && !strcmp(argv[2], "unif")));
    for (i = 2; i < argc && !boards; i++)
    {
       for (n = 0; n < NUM_CASES; n++)
@@ -1409,9 +1510,17 @@ int main(int argc, char **argv)
    c.set_input_state(input_state_cb);
 
    if (boards)
-      fail = run_boards(argc > 3 ? (unsigned)atoi(argv[3]) : 0,
-            argc > 4 ? (unsigned)atoi(argv[4]) :
-            argc > 3 ? (unsigned)atoi(argv[3]) : 767);
+   {
+      quality = "Low";
+      build_boards();
+      if (argv[2][0] == 'u')
+         fail = run_unif(argv[3], argc - 4, argv + 4);
+      else
+         fail = run_boards(argc > 3 ? (unsigned)atoi(argv[3]) : 0,
+               argc > 4 ? (unsigned)atoi(argv[4]) :
+               argc > 3 ? (unsigned)atoi(argv[3]) : 767, argv[2][0] == 's');
+      remove(ROM_NAME);
+   }
    for (q = 0; q < 2 && !boards; q++)
    {
       quality = q ? "Very High" : "Low";

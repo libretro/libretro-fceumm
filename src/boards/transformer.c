@@ -36,10 +36,11 @@
 static uint8_t *WRAM = NULL;
 static uint32_t WRAMSIZE;
 
-char *GetKeyboard(void);
+const char *GetKeyboard(void);
 
-static char *TransformerKeys, oldkeys[256];
-static int TransformerCycleCount, TransformerChar = 0;
+static const char *TransformerKeys;
+static char oldkeys[256];
+static int32_t TransformerCycleCount, TransformerChar;
 
 static void FP_FASTAPASS(1) TransformerIRQHook(int a) {
 	TransformerCycleCount += a;
@@ -55,7 +56,7 @@ static void FP_FASTAPASS(1) TransformerIRQHook(int a) {
 				else
 					TransformerChar = i | 0x80;
 				X6502_IRQBegin(FCEU_IQEXT);
-				memcpy((void*)&oldkeys[0], (void*)TransformerKeys, sizeof(oldkeys));
+				memcpy(oldkeys, TransformerKeys, sizeof(oldkeys));
 				break;
 			}
 		}
@@ -74,6 +75,8 @@ static DECLFR(TransformerRead) {
 }
 
 static void TransformerPower(void) {
+	TransformerCycleCount = TransformerChar = 0;
+	memset(oldkeys, 0, sizeof(oldkeys));
 	setprg8r(0x10, 0x6000, 0);
 	setprg16(0x8000, 0);
 	setprg16(0xC000, ~0);
@@ -106,4 +109,7 @@ void Transformer_Init(CartInfo *info) {
 		info->SaveGameLen[0] = WRAMSIZE;
 	}
 	AddExState(WRAM, WRAMSIZE, 0, "WRAM");
+	AddExState(oldkeys, sizeof(oldkeys), 0, "KEYS");
+	AddExState(&TransformerCycleCount, 4, 1, "CYCC");
+	AddExState(&TransformerChar, 4, 1, "CHAR");
 }

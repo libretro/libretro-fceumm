@@ -311,7 +311,7 @@ static void S74LS374NReset(void) {
 }
 
 static void S74LS374NPower(void) {
-	dip = 0;
+	dip = cmd = 0;
 	latch[0] = latch[1] = latch[2] = latch[3] = 0;
 	latch[4] = latch[5] = latch[6] = latch[7] = 0;
 	S74LS374NSynco();
@@ -328,6 +328,7 @@ void S74LS374N_Init(CartInfo *info) {
 	GameStateRestore = S74LS374NRestore;
 	AddExState(latch, 8, 0, "LATC");
 	AddExState(&cmd, 1, 0, "CMD");
+	AddExState(&dip, 1, 0, "DIP");
 }
 
 static DECLFR(Mapper553Read) {

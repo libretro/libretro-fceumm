@@ -28,6 +28,9 @@ static uint8_t mmc3_count, mmc3_latch, mmc3_enabled, mmc3_reload;
 static uint8_t smb2_reg;
 static uint8_t smb2j_enabled;
 static uint16_t smb2j_count;
+/* What is mapped, which modes other than the five below leave alone. */
+static uint8_t prgBank[4], wramMapped;
+static uint16_t chrBank[8];
 
 static SFORMAT StateRegs[] = {
 	{ &mode, 1, "MODE" },
@@ -38,47 +41,67 @@ static SFORMAT StateRegs[] = {
 	{ &smb2_reg, 1, "MBRG" },
 	{ &smb2j_enabled, 1, "MIRQ" },
 	{ &smb2j_count, 2 | FCEUSTATE_RLSB, "MIQC" },
+	{ prgBank, 4, "PRGB" },
+	{ &wramMapped, 1, "WRMP" },
+	{ chrBank, 16 | FCEUSTATE_RLSB_ARRAY(2), "CHRB" },
 	{ 0 }
 };
 
 static void SyncPRG(uint32_t A, uint8_t V) {
+	int i, all = 0;
 	switch (mode) {
 	case 0x00:
 	case 0x01: /* NROM */
-		setprg32(0x8000, mode & 0x01);
+		for (i = 0; i < 4; i++)
+			prgBank[i] = mode << 2 | i;
+		all = 1;
 		break;
 	case 0x13: /* Mapper 40 */
-		setprg8r(0, 0x6000, 0x0E);
-		setprg8(0x8000, 0x0C);
-		setprg8(0xa000, 0x0D);
-		setprg8(0xc000, smb2_reg | 0x08);
-		setprg8(0xe000, 0x0F);
+		wramMapped = 0;
+		prgBank[0] = 0x0C;
+		prgBank[1] = 0x0D;
+		prgBank[2] = smb2_reg | 0x08;
+		prgBank[3] = 0x0F;
+		all = 1;
 		break;
 	case 0x37: /* MMC3 128 PRG */
-		setprg8r(0x10, 0x6000, 0);
-		setprg8(A, (V & 0x0F) | 0x10);
+		wramMapped = 1;
+		prgBank[(A >> 13) & 3] = (V & 0x0F) | 0x10;
 		break;
 	case 0xFF: /* MMC3 256 PRG */
-		setprg8r(0x10, 0x6000, 0);
-		setprg8(A, (V & 0x1F) | 0x20);
+		wramMapped = 1;
+		prgBank[(A >> 13) & 3] = (V & 0x1F) | 0x20;
 		break;
 	}
+	if (wramMapped)
+		setprg8r(0x10, 0x6000, 0);
+	else
+		setprg8(0x6000, 0x0E);
+	if (all) {
+		for (i = 0; i < 4; i++)
+			setprg8(0x8000 + i * 0x2000, prgBank[i]);
+	} else
+		setprg8(A, prgBank[(A >> 13) & 3]);
 }
 
 static void SyncCHR(uint32_t A, uint8_t V) {
+	int i;
 	switch (mode) {
 	case 0x00:
 	case 0x01: /* NROM */
 	case 0x13: /* Mapper 40 */
+		for (i = 0; i < 8; i++)
+			chrBank[i] = (mode & 0x03) << 3 | i;
 		setchr8(mode & 0x03);
-		break;
+		return;
 	case 0x37: /* MMC3 128 CHR */
-		setchr1(A, (V & 0x7F) | 0x80);
+		chrBank[(A >> 10) & 7] = (V & 0x7F) | 0x80;
 		break;
 	case 0xFF: /* MMC3 256 CHR */
-		setchr1(A, (V & 0xFF) | 0x100);
+		chrBank[(A >> 10) & 7] = (V & 0xFF) | 0x100;
 		break;
 	}
+	setchr1(A, chrBank[(A >> 10) & 7]);
 }
 
 static DECLFW(M369WriteLo) {
@@ -173,6 +196,7 @@ static void M369Reset(void) {
 
 static void M369Power(void) {
 	mode = 0;
+	wramMapped = 1;
 	smb2_reg = 0;
 	smb2j_enabled = 0;
 	smb2j_count = 0;

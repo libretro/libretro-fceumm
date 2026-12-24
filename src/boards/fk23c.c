@@ -57,6 +57,9 @@ static uint8_t irq_latch        = 0;
 static uint8_t irq_enabled      = 0;
 static uint8_t irq_reload       = 0;
 static uint8_t latch            = 0;
+static uint16_t prg8[4]         = { 0 }; /* the 8 KiB banks mapped, which PRG modes 6 and 7 leave alone */
+static uint8_t wram4            = 0; /* the WRAM banks mapped at $4000 and $6000, plus 1; disabling WRAM leaves them */
+static uint8_t wram6            = 0;
 static uint8_t dipswitch        = 0;
 static uint8_t subType          = 0; /* NES 2.0 Submapper, denoting PCB variants */
 static uint8_t jncota523        = 0; /* Jncota board with unusual wiring that turns 1 KiB CHR banks into 2 KiB banks, and has hard-wired nametable mirroring. */
@@ -70,6 +73,12 @@ static SFORMAT StateRegs[] = {
    { fk23_regs,               8, "EXPR" },
    { mmc3_regs,              12, "M3RG" },
    { &latch,                  1, "LATC" },
+   { &wram4, 1, "WRM4" },
+   { &wram6, 1, "WRM6" },
+   { &prg8[0], 2 | FCEUSTATE_RLSB, "PRG0" },
+   { &prg8[1], 2 | FCEUSTATE_RLSB, "PRG1" },
+   { &prg8[2], 2 | FCEUSTATE_RLSB, "PRG2" },
+   { &prg8[3], 2 | FCEUSTATE_RLSB, "PRG3" },
    { &dipswitch,              1, "DPSW" },
    { &mmc3_ctrl,              1, "M3CT" },
    { &mmc3_mirr,              1, "M3MR" },
@@ -170,6 +179,7 @@ static void SyncCHR(void)
 
 static void SyncPRG(void)
 {
+   int i;
    uint32_t mask = 0x3F >> PRG_MODE;        /* For PRG modes 0-2, the mode# decides how many bits of the inner 8 KiB bank are used. This is greatly relevant to map the correct bank that contains the reset vectors. */
    uint32_t prg_base = fk23_regs[1] & 0x7F; /* The bits for the first 2 MiB are the same between all the variants. */
    switch (subType)
@@ -198,38 +208,43 @@ static void SyncPRG(void)
       case 1: /* MMC3 with 256 KiB addressable */
       case 2: /* MMC3 with 128 KiB addressable */
       {
-         uint32_t cbase = (INVERT_PRG ? 0x4000 : 0);
+         int inv = (INVERT_PRG ? 2 : 0);
       
          prg_base =(prg_base << 1) & ~mask; /* from 16 to 8 KiB. Address bits are never OR'd; they either come from the outer bank or from the MMC3.  */
       
          if (MMC3_EXTENDED)
          {
-            setprg8(0x8000 ^ cbase, mmc3_regs[6] & mask | prg_base);
-            setprg8(0xA000,         mmc3_regs[7] & mask | prg_base);
-            setprg8(0xC000 ^ cbase, mmc3_regs[8] & mask | prg_base);
-            setprg8(0xE000,         mmc3_regs[9] & mask | prg_base);
+            prg8[0 ^ inv] = mmc3_regs[6] & mask | prg_base;
+            prg8[1]       = mmc3_regs[7] & mask | prg_base;
+            prg8[2 ^ inv] = mmc3_regs[8] & mask | prg_base;
+            prg8[3]       = mmc3_regs[9] & mask | prg_base;
          }
          else
          {
-            setprg8(0x8000 ^ cbase, (mmc3_regs[6] & mask) | prg_base);
-            setprg8(0xA000,         (mmc3_regs[7] & mask) | prg_base);
-            setprg8(0xC000 ^ cbase, (0xFE         & mask) | prg_base);
-            setprg8(0xE000,         (0xFF         & mask) | prg_base);
+            prg8[0 ^ inv] = (mmc3_regs[6] & mask) | prg_base;
+            prg8[1]       = (mmc3_regs[7] & mask) | prg_base;
+            prg8[2 ^ inv] = (0xFE         & mask) | prg_base;
+            prg8[3]       = (0xFF         & mask) | prg_base;
          }
          break;
       }
       case 3: /* NROM-128 */
-         setprg16(0x8000, prg_base);
-         setprg16(0xC000, prg_base);
+         prg8[0] = prg8[2] = prg_base << 1;
+         prg8[1] = prg8[3] = prg_base << 1 | 1;
          break;
       case 4: /* NROM-256 */
-         setprg32(0x8000, (prg_base >> 1));
+         for (i = 0; i < 4; i++)
+            prg8[i] = (prg_base >> 1) << 2 | i;
          break;
       case 5: /* UNROM */
-         setprg16(0x8000, latch & 0x07 | prg_base &~0x07);
-	 setprg16(0xC000,         0x07 | prg_base       );
-	 break;
+         prg8[0] = (latch & 0x07 | prg_base &~0x07) << 1;
+         prg8[1] = prg8[0] | 1;
+         prg8[2] = (0x07 | prg_base) << 1;
+         prg8[3] = prg8[2] | 1;
+         break;
    }
+   for (i = 0; i < 4; i++)
+      setprg8(0x8000 + i * 0x2000, prg8[i]);
 }
 
 static void SyncWRAM(void)
@@ -239,12 +254,16 @@ static void SyncWRAM(void)
    {
       if (WRAM_EXTENDED)
       {
-         setprg8r(0x10, 0x4000, (mmc3_wram & 0x03) + 1);
-         setprg8r(0x10, 0x6000, mmc3_wram & 0x03);
+         wram4 = (mmc3_wram & 0x03) + 2;
+         wram6 = (mmc3_wram & 0x03) + 1;
       }
       else
-         setprg8r(0x10, 0x6000, 0);
+         wram6 = 1;
    }
+   if (wram4)
+      setprg8r(0x10, 0x4000, wram4 - 1);
+   if (wram6)
+      setprg8r(0x10, 0x6000, wram6 - 1);
 }
 
 static void SyncMIR(void)
@@ -415,6 +434,7 @@ static void Reset(void)
 
 static void Power(void)
 {
+   wram4 = wram6 = 0;
    fk23_regs[0]   = fk23_regs[1] = fk23_regs[2] = fk23_regs[3] = fk23_regs[4] = fk23_regs[5] = fk23_regs[6] = fk23_regs[7] = 0;
    if (subType == 1) fk23_regs[1] = 0xFF;
    mmc3_regs[0]   = 0;

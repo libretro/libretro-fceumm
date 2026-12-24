@@ -210,6 +210,9 @@ static void VRC24_setHandlers () {
 	} else {
 		SetReadHandler(0x6000, 0x6FFF,  VRC2_readMicrowire);
 		SetWriteHandler(0x6000, 0x6FFF, VRC2_writeMicrowire);
+		/* Nothing here, whatever another ASIC on the board has set. */
+		SetReadHandler(0x7000, 0x7FFF,  NULL);
+		SetWriteHandler(0x7000, 0x7FFF, NULL);
 	}
 	SetReadHandler(0x8000, 0xFFFF, CartBR);
 	SetWriteHandler(0x8000, 0xFFFF, VRC24_writeReg);
