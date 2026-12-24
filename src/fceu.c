@@ -223,6 +223,7 @@ void ResetGameLoaded(void)
 	GameStateRestore = NULL;
 	PPU_hook = NULL;
 	GameHBIRQHook = NULL;
+	GameHBIRQHook2 = NULL;
 
 	if (GameExpSound.Kill)
 		GameExpSound.Kill();

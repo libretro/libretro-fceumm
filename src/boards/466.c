@@ -87,13 +87,19 @@ static void Mapper466_Power(void)
    Mapper466_Sync();
    SetWriteHandler(0x5000, 0x5FFF, Mapper466_Write5000);
    SetWriteHandler(0x8000, 0xFFFF, Mapper466_WriteLatch);
-   SetReadHandler(0x6000, 0x7FFF, CartBR);
+   SetReadHandler(0x6000, 0x7FFF, CartBROB);
    SetReadHandler(0x8000, 0xFFFF, PRGsize[0] <1024*1024? interceptPRGRead: CartBR);
+}
+
+static void Mapper466_StateRestore(int version)
+{
+   Mapper466_Sync();
 }
 
 void Mapper466_Init(CartInfo *info)
 {
    info->Power       = Mapper466_Power;
    info->Reset       = Mapper466_Reset;
+   GameStateRestore  = Mapper466_StateRestore;
    AddExState(StateRegs, ~0, 0, 0);
 }

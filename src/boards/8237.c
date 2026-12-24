@@ -121,16 +121,16 @@ static void UNL8237PW(uint32_t A, uint8_t V) {
 }
 
 static DECLFR(UNL8237ProtRead) {
-	return protarray[EXPREGS[3]][A &7] &0x0F | 0x50;
+	return protarray[EXPREGS[3] & 7][A &7] &0x0F | 0x50;
 }
 
 static DECLFW(UNL8237Write) {
 	uint8_t dat = V;
-	uint8_t adr = adrperm[EXPREGS[2]][((A >> 12) & 6) | (A & 1)];
+	uint8_t adr = adrperm[EXPREGS[2] & 7][((A >> 12) & 6) | (A & 1)];
 	uint16_t addr = (adr & 1) | ((adr & 6) << 12) | 0x8000;
 	if (adr < 4) {
 		if (!adr)
-			dat = (dat & 0xC0) | (regperm[EXPREGS[2]][dat & 7]);
+			dat = (dat & 0xC0) | (regperm[EXPREGS[2] & 7][dat & 7]);
 		MMC3_CMDWrite(addr, dat);
 	} else
 		MMC3_IRQWrite(addr, dat);

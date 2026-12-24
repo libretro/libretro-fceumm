@@ -396,6 +396,7 @@ static void power(void) {
 	for (i =0; i <4; i++) prg8K[3 -i] =(maker ==FFE? ROM_size *2: 0x20) -i -1;
 	for (i =0; i <8; i++) chr1K[i] =i;
 	for (i =8; i<12; i++) chr1K[i] =i &7;
+	latchMMC4[0] =latchMMC4[1] =0;
 	smcIRQ =0;
 	irqCounter =0;
 	fdsIO =0;
@@ -507,6 +508,13 @@ static void FP_FASTAPASS(1) trapPPUAddressChangeVenus (uint32_t A) {
 	if (A &~0x2000) lastCHRBank =A >>10;
 }
 
+static void StateRestore(int version) {
+	/* Indices into chr1K: bank 0 or 2 of a half, plus 4 for the right. */
+	latchMMC4[0] &=6;
+	latchMMC4[1] &=6;
+	sync();
+}
+
 static void close(void) {
 	if (CHRRAM) {
 		FCEU_gfree(CHRRAM);
@@ -568,13 +576,10 @@ void FFE_Init(CartInfo *info) {
 	
 	info->Power =power;
 	info->Close =close;
+	GameStateRestore =StateRestore;
 	MapIRQHook =cpuCycleFFE;
 	GameHBIRQHook =pseudoScanlineFFE;
 	PPU_hook =trapPPUAddressChangeFFE;
-}
-
-static void StateRestore(int version) {
-	sync();
 }
 
 void Mapper561_562_Init(CartInfo *info) {

@@ -244,24 +244,31 @@ void Mapper63_Init(CartInfo *info) {
  * Additionally, PCB contains DSP extra sound chip, used for voice samples (unemulated)
  */
 
+static uint8_t m92prg, m92chr;
+
 static void M92Sync(void) {
 	uint8_t reg = latche & 0xF0;
 	setprg16(0x8000, 0);
 	if (latche >= 0x9000) {
 		switch (reg) {
-		case 0xD0: setprg16(0xc000, latche & 15); break;
-		case 0xE0: setchr8(latche & 15); break;
+		case 0xD0: m92prg = latche & 15; break;
+		case 0xE0: m92chr = latche & 15; break;
 		}
 	} else {
 		switch (reg) {
-		case 0xB0: setprg16(0xc000, latche & 15); break;
-		case 0x70: setchr8(latche & 15); break;
+		case 0xB0: m92prg = latche & 15; break;
+		case 0x70: m92chr = latche & 15; break;
 		}
 	}
+	setprg16(0xc000, m92prg);
+	setchr8(m92chr);
 }
 
 void Mapper92_Init(CartInfo *info) {
+	m92prg = m92chr = 0;
 	Latch_Init(info, M92Sync, NULL, 0x80B0, 0x8000, 0xFFFF, 0);
+	AddExState(&m92prg, 1, 0, "PRG");
+	AddExState(&m92chr, 1, 0, "CHR");
 }
 
 /*------------------ Map 200 ---------------------------*/
@@ -687,6 +694,9 @@ void BMCSA005A_Init(CartInfo *info) {
 
 /* -------------- 831019C J-2282 ------------------------ */
 
+/* The last bank mapped at $6000, plus 1. */
+static uint8_t j2282bank;
+
 static void J2282Sync(void)
 {
     setchr8(0);
@@ -701,11 +711,14 @@ static void J2282Sync(void)
         uint8_t bank;
         if (latche & 0x800)
 	{
-            setprg8(0x6000, ((latche << 1) & 0x3F) | 3);
+            j2282bank = (((latche << 1) & 0x3F) | 3) + 1;
         }
         bank = (latche >> 1) & 0x1F;
         setprg32(0x8000, bank);
     }
+
+    if (j2282bank)
+        setprg8(0x6000, j2282bank - 1);
 
     if (latche & 0x80)
         setmirror(0);
@@ -715,7 +728,9 @@ static void J2282Sync(void)
 
 void J2282_Init(CartInfo *info)
 {
+    j2282bank = 0;
     Latch_Init(info, J2282Sync, NULL, 0x0000, 0x8000, 0xFFFF, 0);
+    AddExState(&j2282bank, 1, 0, "B600");
 }
 
 /* -------------- Mapper 409 ------------------------ */

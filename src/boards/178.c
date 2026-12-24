@@ -39,9 +39,18 @@ static uint8_t pcm_enable = 0;
 static int16_t pcm_latch = 0x3F6, pcm_clock = 0x3F6;
 static writefunc pcmwrite;
 
+/* decode stuff */
+static int32_t jedi_table[16 * 49];
+static int32_t acc = 0;	/* ADPCM accumulator, initial condition must be 0 */
+static int32_t decstep = 0;	/* ADPCM decoding step, initial condition must be 0 */
+
 static SFORMAT StateRegs[] =
 {
 	{ reg, 4, "REGS" },
+	{ &pcm_enable, 1, "PCME" },
+	{ &pcm_latch, 2 | FCEUSTATE_RLSB, "PCML" },
+	{ &acc, 4 | FCEUSTATE_RLSB, "PCMA" },
+	{ &decstep, 4 | FCEUSTATE_RLSB, "PCMS" },
 	{ 0 }
 };
 
@@ -54,11 +63,6 @@ static const int16_t step_size[49] = {
 };	/* 49 items */
 static const int32_t step_adj[16] = { -1, -1, -1, -1, 2, 5, 7, 9, -1, -1, -1, -1, 2, 5, 7, 9 };
 
-/* decode stuff */
-static int32_t jedi_table[16 * 49];
-static int32_t acc = 0;	/* ADPCM accumulator, initial condition must be 0 */
-static int32_t decstep = 0;	/* ADPCM decoding step, initial condition must be 0 */
-
 static void jedi_table_init() {
 	int step, nib;
 
@@ -68,6 +72,18 @@ static void jedi_table_init() {
 			jedi_table[step * 16 + nib] = ((nib & 0x08) != 0) ? -value : value;
 		}
 	}
+}
+
+static void sndReset(void) {
+	pcm_enable = 0;
+	pcm_latch = pcm_clock;
+	acc = decstep = 0;
+}
+
+static void sndRestore(void) {
+	if (decstep < 0 || decstep > 48 * 16)
+		decstep = 0;
+	decstep &= ~15;
 }
 
 static uint8_t decode(uint8_t code) {
@@ -164,6 +180,7 @@ static DECLFR (interceptPRGRead_submapper3) {
 }
 
 static void M551Power(void) {
+	sndReset();
 	reg[0] = reg[1] = reg[2] = reg[3] = 0;
 	M551Sync();
 	pcmwrite = GetWriteHandler(0x4011);
@@ -177,6 +194,7 @@ static void M551Power(void) {
 }
 
 static void M178Power(void) {
+	sndReset();
 	reg[0] = reg[1] = reg[2] = reg[3] = 0;
 	M178Sync();
 	pcmwrite = GetWriteHandler(0x4011);
@@ -227,10 +245,12 @@ static void M178Close(void) {
 }
 
 static void M551StateRestore(int version) {
+	sndRestore();
 	M551Sync();
 }
 
 static void M178StateRestore(int version) {
+	sndRestore();
 	M178Sync();
 }
 

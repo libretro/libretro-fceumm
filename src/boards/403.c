@@ -45,7 +45,8 @@ static void Sync(void) {
 }
 
 static DECLFW(M403Write4) {
-	reg[A & 3] = V;
+	if ((A & 3) < 3)
+		reg[A & 3] = V;
 	Sync();
 }
 

@@ -740,7 +740,9 @@ static void DoLine(void)
 		X6502_Run(6);
 		Fixit2();
 		X6502_Run(4);
-		GameHBIRQHook();
+		/* A board that changes mode can take its hook away. */
+		if (GameHBIRQHook)
+			GameHBIRQHook();
 		X6502_Run(85 - 16 - 10);
 	} else {
 		X6502_Run(6);	/* Tried 65, caused problems with Slalom(maybe others) */

@@ -69,9 +69,16 @@ static void Mapper463_Power(void)
    SetReadHandler(0x6000, 0xFFFF, CartBR);
 }
 
+static void Mapper463_StateRestore(int version)
+{
+   dipswitch &=7;
+   Mapper463_Sync();
+}
+
 void Mapper463_Init(CartInfo *info)
 {
    info->Power       = Mapper463_Power;
    info->Reset       = Mapper463_Reset;
+   GameStateRestore  = Mapper463_StateRestore;
    AddExState(StateRegs, ~0, 0, 0);
 }

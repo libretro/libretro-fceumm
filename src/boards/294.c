@@ -54,8 +54,13 @@ static void Mapper294_power(void) {
 	SetWriteHandler(0x4020, 0x7FFF, Mapper294_writeOuterBank);
 }
 
+static void Mapper294_restore(int version) {
+	Mapper294_sync();
+}
+
 void Mapper294_Init(CartInfo *info) {
 	info->Power = Mapper294_power;
 	info->Reset = Mapper294_reset;
+	GameStateRestore = Mapper294_restore;
 	AddExState(&latch, 1, 0, "LATC");
 }

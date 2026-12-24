@@ -26,7 +26,6 @@
 #include "mapinc.h"
 #include "mmc3.h"
 
-static uint8_t WRAM[0x2000];
 static uint32_t CHRRAMSIZE;
 static uint8_t *CHRRAM;
 
@@ -58,10 +57,11 @@ static void M372PW(uint32_t A, uint8_t V) {
 
 static DECLFW(M372Write) {
 	if (EXPREGS[3] & 0x40) {
-		WRAM[A - 0x6000] = V;
+		if (A >= 0x6000)
+			CartBW(A, V);
 		return;
 	}
-	EXPREGS[EXPREGS[4]] = V;
+	EXPREGS[EXPREGS[4] & 3] = V;
 	EXPREGS[4] = (EXPREGS[4] + 1) & 3;
 	FixMMC3PRG(MMC3_cmd);
 	FixMMC3CHR(MMC3_cmd);

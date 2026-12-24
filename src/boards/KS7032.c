@@ -91,7 +91,7 @@ static DECLFW(UNLKS7032Write) {
 	case 0xD000: X6502_IRQEnd(FCEU_IQEXT); break;
 	case 0xE000: cmd = V & 7; break;
 	case 0xF000: {
-		uint8_t bank = (cmd - 1);
+		uint8_t bank = (cmd - 1) & 7;
 		if (bank < 3)
 			reg[bank] = (reg[bank] & 0x10) | (V & 0x0F);
 		else if (bank < 4)

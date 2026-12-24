@@ -24,7 +24,8 @@ static uint8_t reg[4];
 static readfunc read4016 =NULL;
 
 static SFORMAT stateRegs[] ={
-	{ &reg, 2, "REGS" },
+	{ reg, 2, "REGS" },
+	{ reg +2, 2, "REG2" },
 	{ 0 }
 };
 
@@ -88,10 +89,14 @@ static void close(void) {
 	read4016 =NULL;
 }
 
+static void restore(int version) {
+	sync();
+}
+
 void Mapper476_Init(CartInfo *info) {
 	AddExState(stateRegs, ~0, 0, 0);
 	info->Power =power;
 	info->Reset =reset;
 	info->Close =close;
-	
+	GameStateRestore =restore;
 }

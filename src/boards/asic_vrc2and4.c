@@ -58,6 +58,7 @@ static SFORMAT VRC24_stateRegs[] = {
 
 static SFORMAT VRC2_stateRegs[] = {
 	{ &VRC2_pins, 1, "VC2E" },
+	{ 0 }
 };
 
 static SFORMAT VRC4_stateRegs[] = {

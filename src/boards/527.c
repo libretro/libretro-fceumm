@@ -24,7 +24,7 @@
 static void sync () {
 	VRC24_syncPRG(0x01F, 0x000);
 	VRC24_syncCHR(0x1FF, 0x000);
-	setmirrorw(VRC24_getCHRBank(0) >>7, VRC24_getCHRBank(0) >>7, VRC24_getCHRBank(1) >>7, VRC24_getCHRBank(1) >>7);
+	setmirrorw(VRC24_getCHRBank(0) >>7 &1, VRC24_getCHRBank(0) >>7 &1, VRC24_getCHRBank(1) >>7 &1, VRC24_getCHRBank(1) >>7 &1);
 }
 
 void UNLAX40G_Init (CartInfo *info) {

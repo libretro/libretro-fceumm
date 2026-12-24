@@ -23,11 +23,13 @@
 static uint16_t latchAddr;
 static uint8_t  latchData;
 static uint8_t  submapper;
+static uint16_t bank6000;	/* the last bank mode 5 mapped there, plus 1 */
 
 static SFORMAT StateRegs[] =
 {
    { &latchAddr, 2 | FCEUSTATE_RLSB, "ADDR" },
    { &latchData, 1, "DATA" },
+   { &bank6000, 2 | FCEUSTATE_RLSB, "B600" },
    { 0 }
 };
 
@@ -58,10 +60,12 @@ static void Mapper354_Sync(void)
          setprg16(0xC000, prg);
          break;
       case 5:
-         setprg8(0x6000, prg <<1 | latchData >>7);
+         bank6000 = (prg <<1 | latchData >>7) + 1;
          setprg32(0x8000, prg >>1 |3);
          break;
    }
+   if (bank6000)
+      setprg8(0x6000, bank6000 - 1);
    SetupCartCHRMapping(0, CHRptr[0], 0x2000, latchAddr &0x08? 0: 1);
    setchr8(0);
    setmirror(latchData &0x40? MI_H: MI_V);
@@ -83,6 +87,7 @@ static void Mapper354_Reset(void)
 static void Mapper354_Power(void)
 {
    latchAddr =latchData =0;
+   bank6000 =0;
    SetReadHandler(0x6000, 0xFFFF, CartBR);
    SetWriteHandler(submapper ==1? 0xE000: 0xF000, 0xFFFF, Mapper354_WriteLatch);
    Mapper354_Sync();

@@ -2270,7 +2270,7 @@ void COOLGIRL_Init(CartInfo *info) {
 		WRAM = (uint8_t*)FCEU_gmalloc(WRAM_SIZE);
 		memset(WRAM, 0, WRAM_SIZE);
 		SetupCartPRGMapping(WRAM_CHIP, WRAM, WRAM_SIZE, 1);
-		AddExState(WRAM, 32 * 1024, 0, "SRAM");
+		AddExState(WRAM, WRAM_SIZE, 0, "SRAM");
 		if (info->battery)
 		{
 			info->SaveGame[0] = WRAM;

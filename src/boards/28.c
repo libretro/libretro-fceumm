@@ -26,6 +26,7 @@
 
 static uint8_t prg_mask_16k;
 static uint8_t reg, chr, prg, mode, outer;
+static uint8_t mirrorV;	/* the header's mirroring, until the first write */
 
 static SFORMAT StateRegs[] = {
 	{&reg, 1, "REG"},
@@ -160,8 +161,11 @@ static DECLFW(WritePRG) {
 static void M28Power(void) {
 	outer = 63;
 	prg = 15;
-	Sync();
+	reg = chr = 0;
+	mode = mirrorV ? 2 : 3;
 	prg_mask_16k = PRGsize[0] - 1;
+	SyncMirror();
+	Sync();
 	SetWriteHandler(0x5000,0x5FFF,WriteEXP);
 	SetWriteHandler(0x8000,0xFFFF,WritePRG);
 	SetReadHandler(0x8000,0xFFFF,CartBR);
@@ -176,12 +180,14 @@ static void M28Reset(void) {
 }
 
 static void StateRestore(int version) {
+	SyncMirror();
 	Sync();
 }
 
 void Mapper28_Init(CartInfo* info) {
 	info->Power=M28Power;
 	info->Reset=M28Reset;
+	mirrorV = info->mirror & 1;
 	GameStateRestore=StateRestore;
 	AddExState(&StateRegs, ~0, 0, 0);
 }

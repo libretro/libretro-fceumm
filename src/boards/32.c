@@ -20,7 +20,7 @@
 
 #include "mapinc.h"
 
-static uint8_t preg[2], creg[8], mirr;
+static uint8_t preg[4], creg[8], mirr;	/* two PRG registers; states hold four bytes */
 
 static uint8_t *WRAM = NULL;
 static uint32_t WRAMSIZE;

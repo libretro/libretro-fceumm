@@ -70,7 +70,7 @@ static void applyMode (uint8_t clear) {
 static DECLFW(writeReg) {
 	if (~reg[3] &0x80) {
 		reg[rIdx++ &3] = V;
-		if (rIdx == 3)
+		if ((rIdx &3) ==3)
 			applyMode(0);
 		else
 			sync();

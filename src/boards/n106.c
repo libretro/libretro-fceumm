@@ -52,10 +52,12 @@ static int is210;	/* Lesser mapper. */
 
 static uint8_t PRG[3];
 static uint8_t CHR[8];
+static uint8_t CHRMap[8];	/* the CHR bank each slot has mapped */
 
 static SFORMAT N106_StateRegs[] = {
 	{ PRG, 3, "PRG" },
 	{ CHR, 8, "CHR" },
+	{ CHRMap, 8, "CHRM" },
 	{ NTAPage, 4, "NTA" },
 	{ &IRQCount, 2 | FCEUSTATE_RLSB, "IRQC" },
 	{ &IRQa, 1, "IRQA" },
@@ -128,7 +130,8 @@ static void FASTAPASS(2) DoCHRRAMROM(int x, uint8_t V) {
 	CHR[x] = V;
 	if (!is210 && !((gorfus >> ((x >> 2) + 6)) & 1) && (V >= 0xE0)) {
 	} else
-		setchr1(x << 10, V);
+		CHRMap[x] = V;
+	setchr1(x << 10, CHRMap[x]);
 }
 
 static void FixCRR(void) {
@@ -378,18 +381,22 @@ static void DoNamcoSound(int32_t *WaveBuf, int Count) {
 	}
 }
 
-static void Mapper19_StateRestore(int version) {
+static void SoundRestore(void) {
 	int x;
-	SyncPRG();
-	SyncMirror();
-	FixNTAR();
-	FixCRR();
 	for (x = 0x40; x < 0x80; x++)
 		FixCache(x, IRAM[x]);
 	/* Low quality counts in finer steps. */
 	for (x = 0; x < 8; x++)
-		if (vcount[x] < 0 || (FSettings.soundq >= 1 && vcount[x] >= 8 * 15))
+		if (FSettings.soundq >= 1 && (uint32_t)vcount[x] >= 8 * 15)
 			vcount[x] = 0;
+}
+
+static void Mapper19_StateRestore(int version) {
+	SyncPRG();
+	SyncMirror();
+	FixNTAR();
+	FixCRR();
+	SoundRestore();
 }
 
 static void M19SC(void) {
@@ -433,6 +440,11 @@ static void N106_Power(void) {
 	FCEU_CheatAddRAM(8, 0x6000, WRAM);
 
 	gorfus = 0xFF;
+	gorko = dopol = IRQa = 0;
+	IRQCount = 0;
+	memset(PRG, 0, sizeof(PRG));
+	memset(CHR, 0, sizeof(CHR));
+	memset(CHRMap, 0, sizeof(CHRMap));
 	SyncPRG();
 	FixCRR();
 
@@ -471,13 +483,20 @@ void Mapper19_Init(CartInfo *info) {
 
 static void Mapper210_StateRestore(int version) {
 	SyncPRG();
+	SyncMirror();
 	FixCRR();
+	SoundRestore();
 }
 
 void Mapper210_Init(CartInfo *info) {
 	is210 = 1;
 	GameStateRestore = Mapper210_StateRestore;
 	info->Power = N106_Power;
+	GameExpSound.RChange = M19SC;
+	if (FSettings.SndRate)
+		Mapper19_ESI();
 	AddExState(WRAM, 8192, 0, "WRAM");
 	AddExState(N106_StateRegs, ~0, 0, 0);
+	AddExState(IRAM, 128, 0, "IRAM");
+	AddExState(N106_SStateRegs, ~0, 0, 0);
 }

@@ -28,7 +28,13 @@
  *      tests/runahead_state.c -o runahead_state.exe
  *   ./runahead_state.exe ./fceumm_libretro.dll [case ...]
  *
- * With no case named, all of them run. */
+ * With no case named, all of them run.
+ *
+ * "boards [first [last]]" runs every mapper instead: a program writes
+ * pseudo-random values to the board's registers, and run-ahead must give
+ * the pictures, sound and RAM that plain play does. The number of the
+ * board is printed before it runs, so a crash names it. It takes about
+ * half a minute for all of them. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -850,6 +856,54 @@ static unsigned build_m207(unsigned *nmi, unsigned *irq)
    return 207;
 }
 
+/* Mapper 30 with a battery: each NMI programs a byte of the flash chip
+ * and copies the next one, still erased, to the backdrop. */
+static void flash_write(unsigned bank, unsigned addr, unsigned v)
+{
+   LDA_I(bank);
+   STA(0xC000);
+   LDA_I(v);
+   STA(addr);
+}
+
+static unsigned build_flash(unsigned *nmi, unsigned *irq)
+{
+   wait_vblank();
+   wait_vblank();
+   LDA_I(0x00);            /* rendering off: the backdrop */
+   STA(0x2001);
+   LDA_I(0x80);
+   STA(0x2000);
+   idle();
+
+   *nmi = pc;
+   INC(0x0010);
+   flash_write(1, 0x9555, 0xAA);
+   flash_write(0, 0xAAAA, 0x55);
+   flash_write(1, 0x9555, 0xA0);
+   LDA_I(0x00);
+   STA(0xC000);
+   LDA(0x0010);
+   TAX();
+   emit(0x4A);             /* lsr */
+   op2(0x9D, 0x9000);      /* sta $9000,x */
+   LDA_I(0x3F);
+   STA(0x2006);
+   LDA_I(0x00);
+   STA(0x2006);
+   INX();
+   op2(0xBD, 0x9000);      /* lda $9000,x: not programmed yet */
+   STA(0x2007);
+   LDA_I(0x00);
+   STA(0x2006);
+   STA(0x2006);
+   STA(0x2005);
+   STA(0x2005);
+   *irq = pc;
+   RTI();
+   return 30;
+}
+
 typedef unsigned (*build_t)(unsigned *nmi, unsigned *irq);
 
 static const struct
@@ -869,6 +923,7 @@ static const struct
    { "n163",    build_n163,        0 },
    { "adpcm",   build_adpcm,       0 },
    { "disk",    build_disk,        0 },
+   { "flash",   build_flash,       0 },
    { "rambo1",  build_rambo1,      0 },
    { "m95",     build_m95,         0 },
    { "m95wr",   build_m95_write,   1 },
@@ -910,6 +965,12 @@ static int write_rom(const char *path, build_t build)
    image[5] = 1; /* 8 KiB CHR */
    image[6] = (unsigned char)((mapper & 0x0F) << 4);
    image[7] = (unsigned char)(mapper & 0xF0);
+   if (mapper == 30)
+   {
+      image[5]  = 0;       /* CHR RAM */
+      image[6] |= 0x02;    /* battery */
+      memset(prg + 0x1000, 0xFF, 0x1000);
+   }
    if (mapper > 255)
    {
       image[7] |= 0x08; /* NES 2.0 */
@@ -1135,18 +1196,176 @@ done:
    return ret;
 }
 
+/* ---- every board ---- */
+
+#define BOARD_PRG    0x40000
+#define BOARD_CHR    0x20000
+#define BOARD_FRAMES 20
+
+static unsigned char board_rom[16 + BOARD_PRG + BOARD_CHR];
+
+/* The program runs at $0300, where no bank switch can move it, and every
+ * 8 KiB bank ends in the code that puts it there. $20-$21 is a shift
+ * register, $23 counts writes, $24 sums what is read back. */
+static void build_boards(void)
+{
+   /* High address bytes of the writes, and masks for the low ones. */
+   static const unsigned char high[32] = {
+      0x80, 0x90, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0,
+      0x60, 0x70, 0x50, 0x51, 0x52, 0x41, 0x42, 0x48,
+      0x58, 0x4E, 0x5F, 0x7E, 0x88, 0x98, 0xA8, 0xB8,
+      0xC8, 0xD8, 0xE8, 0xF8, 0x82, 0x87, 0x8F, 0x93 };
+   static const unsigned char mask[4] = { 0xFF, 0x07, 0x1F, 0x03 };
+   static const unsigned char run[] = {
+      0xE6, 0x12, 0x40,                    /* irq: inc $12; rti */
+      0xA5, 0x20, 0x0A, 0x26, 0x21,        /* lda $20; asl; rol $21 */
+      0x90, 0x02, 0x49, 0x2D, 0x85, 0x20,  /* bcc +2; eor #$2d; sta $20 */
+      0x65, 0x21, 0x85, 0x22,              /* adc $21; sta $22 */
+      0xE6, 0x23, 0xA5, 0x23,              /* inc $23; lda $23 */
+      0x29, 0x3F, 0xAA,                    /* and #$3f; tax */
+      0xBD, 0x00, 0x04, 0x85, 0x31,        /* lda high,x; sta $31 */
+      0xA5, 0x21, 0x3D, 0x40, 0x04,        /* lda $21; and mask,x */
+      0x85, 0x30, 0xA0, 0x00,              /* sta $30; ldy #0 */
+      0xA5, 0x22, 0x91, 0x30,              /* lda $22; sta ($30),y */
+      0x09, 0x60, 0x85, 0x33,              /* ora #$60; sta $33 */
+      0xA5, 0x20, 0x85, 0x32,              /* lda $20; sta $32 */
+      0xB1, 0x32, 0x18, 0x65, 0x24,        /* lda ($32),y; clc; adc $24 */
+      0x65, 0x12, 0x85, 0x24,              /* adc $12; sta $24 */
+      0x8D, 0x11, 0x40,                    /* sta $4011 */
+      0xE6, 0x25, 0xD0, 0x03,              /* inc $25; bne +3 */
+      0x58, 0xEA, 0x78,                    /* cli; nop; sei */
+      0xA2, 0x20, 0xCA, 0xD0, 0xFD,        /* a short wait */
+      0x4C, 0x03, 0x03 };                  /* jmp $0303 */
+   static const unsigned char boot[] = {
+      0x78, 0xD8, 0xA2, 0xFF, 0x9A, 0xA2, 0x00,
+      0xBD, 0x00, 0xFD, 0x9D, 0x00, 0x03,
+      0xBD, 0x00, 0xFE, 0x9D, 0x00, 0x04,
+      0xE8, 0xD0, 0xF1,
+      0xA9, 0x5A, 0x85, 0x20, 0x85, 0x21,
+      0xA9, 0x00, 0x85, 0x23, 0x85, 0x24, 0x85, 0x25, 0x85, 0x12,
+      0xA9, 0x1E, 0x8D, 0x01, 0x20,
+      0xA9, 0x08, 0x8D, 0x00, 0x20,
+      0x4C, 0x03, 0x03 };
+   static const unsigned char vectors[6] = { 0x00, 0x03, 0x00, 0xFC, 0x00, 0x03 };
+   unsigned long seed = 1;
+   unsigned i, bank;
+
+   for (i = 16; i < sizeof(board_rom); i++)
+   {
+      seed         = (seed * 1103515245UL + 12345UL) & 0x7FFFFFFFUL;
+      board_rom[i] = (unsigned char)(seed >> 16);
+   }
+   for (bank = 0; bank < BOARD_PRG / 0x2000; bank++)
+   {
+      unsigned char *p = board_rom + 16 + bank * 0x2000;
+      memcpy(p + 0x1C00, boot, sizeof(boot));
+      memcpy(p + 0x1D00, run, sizeof(run));
+      for (i = 0; i < 64; i++)
+      {
+         p[0x1E00 + i] = high[(i * 7 + i / 32) & 31];
+         p[0x1E40 + i] = mask[i & 3];
+      }
+      memcpy(p + 0x1FFA, vectors, sizeof(vectors));
+   }
+}
+
+static unsigned long board_frame(void)
+{
+   run_frame();
+   hash_bytes((const unsigned char *)c.get_memory_data(RETRO_MEMORY_SYSTEM_RAM), 0x800);
+   return frame_hash;
+}
+
+static int run_board(unsigned mapper)
+{
+   unsigned long plain[BOARD_FRAMES];
+   struct retro_game_info gi;
+   unsigned char *start, *ahead;
+   size_t size;
+   int i, diff = -1;
+
+   memset(board_rom, 0, 16);
+   memcpy(board_rom, "NES\x1A", 4);
+   board_rom[4]  = BOARD_PRG / 0x4000;
+   board_rom[5]  = BOARD_CHR / 0x2000;
+   board_rom[6]  = (unsigned char)((mapper & 0x0F) << 4 | 1);
+   board_rom[7]  = (unsigned char)((mapper & 0xF0) | 0x08);
+   board_rom[8]  = (unsigned char)(mapper >> 8);
+   board_rom[10] = 0x07;   /* 8 KiB of PRG RAM */
+   if (!write_file(ROM_NAME, board_rom, sizeof(board_rom)))
+      return 1;
+
+   printf("board %u\r", mapper);
+   fflush(stdout);
+   memset(&gi, 0, sizeof(gi));
+   gi.path = ROM_NAME;
+   if (!c.load_game(&gi))
+      return 0;            /* no such board */
+
+   for (i = 0; i < BOARD_FRAMES; i++)
+      run_frame();
+   size  = c.serialize_size();
+   start = (unsigned char *)malloc(size);
+   ahead = (unsigned char *)malloc(size);
+   if (start && ahead && c.serialize(start, size))
+   {
+      for (i = 0; i < BOARD_FRAMES; i++)
+         plain[i] = board_frame();
+      c.unserialize(start, size);
+      for (i = 0; i < BOARD_FRAMES && diff < 0; i++)
+      {
+         if (board_frame() != plain[i])
+            diff = i;
+         c.serialize(ahead, size);
+         run_frame();
+         c.unserialize(ahead, size);
+      }
+   }
+   else
+      diff = 0;
+   c.unload_game();
+   free(start);
+   free(ahead);
+   if (diff >= 0)
+      printf("board %u FAIL: frame %d differs\n", mapper, diff);
+   return diff >= 0;
+}
+
+static int run_boards(unsigned first, unsigned last)
+{
+   /* These keep the last mapping in bank modes they do not define, which
+    * the program selects. 20 is the disk system. */
+   static const unsigned skip[] = { 20, 164, 176, 369, 523 };
+   unsigned m, i;
+   int fail = 0;
+
+   quality = "Low";
+   build_boards();
+   for (m = first; m <= last; m++)
+   {
+      for (i = 0; i < sizeof(skip) / sizeof(skip[0]); i++)
+         if (m == skip[i])
+            break;
+      if (i == sizeof(skip) / sizeof(skip[0]) && run_board(m))
+         fail = 1;
+   }
+   remove(ROM_NAME);
+   return fail;
+}
+
 int main(int argc, char **argv)
 {
    void *lib;
    unsigned n, q;
-   int i, fail = 0;
+   int i, boards, fail = 0;
 
    if (argc < 2)
    {
       fprintf(stderr, "usage: %s core [case ...]\n", argv[0]);
       return 2;
    }
-   for (i = 2; i < argc; i++)
+   boards = argc > 2 && !strcmp(argv[2], "boards");
+   for (i = 2; i < argc && !boards; i++)
    {
       for (n = 0; n < NUM_CASES; n++)
          if (!strcmp(argv[i], cases[n].name))
@@ -1189,7 +1408,11 @@ int main(int argc, char **argv)
    c.set_input_poll(input_poll_cb);
    c.set_input_state(input_state_cb);
 
-   for (q = 0; q < 2; q++)
+   if (boards)
+      fail = run_boards(argc > 3 ? (unsigned)atoi(argv[3]) : 0,
+            argc > 4 ? (unsigned)atoi(argv[4]) :
+            argc > 3 ? (unsigned)atoi(argv[3]) : 767);
+   for (q = 0; q < 2 && !boards; q++)
    {
       quality = q ? "Very High" : "Low";
       printf("Sound quality: %s\n", quality);

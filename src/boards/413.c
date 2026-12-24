@@ -51,7 +51,7 @@ static void sync() {
 }
 
 static DECLFR(readPCM) {
-	uint8_t result =MiscROM[pcmAddress &pcmAddressMask];
+	uint8_t result =MiscROM? MiscROM[pcmAddress &pcmAddressMask]: X.DB;
 	if (timestamp <lasttime || timestamp >(lasttime +6)) {
 		if (pcmControl &2) ++pcmAddress;
 		lasttime =timestamp;

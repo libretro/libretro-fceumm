@@ -79,6 +79,10 @@ uint8_t geniech[3];
 
 uint32_t genieaddr[3];
 
+/* What a page with nothing mapped reads as, unless its handler returns
+ * the open bus. */
+static uint8_t unmapped[2048];
+
 static INLINE void setpageptr(int s, uint32_t A, uint8_t *p, int ram) {
 	uint32_t AB = A >> 11;
 	int x;
@@ -91,7 +95,7 @@ static INLINE void setpageptr(int s, uint32_t A, uint8_t *p, int ram) {
 	else
 		for (x = (s >> 1) - 1; x >= 0; x--) {
 			PRGIsRAM[AB + x] = 0;
-			Page[AB + x] = 0;
+			Page[AB + x] = unmapped - ((AB + x) << 11);
 		}
 }
 
@@ -101,6 +105,7 @@ void ResetCartMapping(void) {
 
 	for (x = 0; x < 32; x++) {
 		Page[x] = nothing - x * 2048;
+		PRGIsRAM[x] = 0;
 		PRGptr[x] = CHRptr[x] = 0;
 		PRGsize[x] = CHRsize[x] = 0;
 	}
@@ -140,12 +145,12 @@ DECLFR(CartBR) {
 }
 
 DECLFW(CartBW) {
-	if (PRGIsRAM[A >> 11] && Page[A >> 11])
+	if (PRGIsRAM[A >> 11])
 		Page[A >> 11][A] = V;
 }
 
 DECLFR(CartBROB) {
-	if (!Page[A >> 11])
+	if (Page[A >> 11] + (A & 0xF800) == unmapped)
 		return(X.DB);
 	else
 		return Page[A >> 11][A];

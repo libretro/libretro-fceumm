@@ -170,7 +170,7 @@ static void UNROM512LatchPower(void) {
 	latche = latcheinit;
 	WHSync();
 	SetReadHandler(0x8000, 0xFFFF, UNROM512LatchRead);
-	if (submapper == 0 && !flash_save || submapper == 2)
+	if (submapper == 0 && !flash_save || submapper == 2 || ROM_size > ROM_size_max)
 		SetWriteHandler(0x8000, 0xFFFF, UNROM512HLatchWrite);
 	else
 	{
@@ -251,8 +251,11 @@ void UNROM512_Init(CartInfo *info) {
 	submapper = info->submapper;
 	memset(fceumm_flash_buf, 0x00, fceumm_flash_buf_size);
 	flash_state = 0;
+	flash_mode = 0;
 	flash_bank = 0;
-	flash_save = info->battery;
+	software_id = 0;
+	/* The flash chip holds 512 KiB at most. */
+	flash_save = info->battery && ROM_size <= ROM_size_max;
 
 	if (info->CHRRamSize == 8192)
 		chrram_mask = 0;
@@ -292,11 +295,12 @@ void UNROM512_Init(CartInfo *info) {
 		info->SaveGameLen[0] = fceumm_flash_buf_size;
 		AddExState(flash_write_count,ROM_size * 4 * sizeof(uint32_t), 0, "FLASH_WRITE_COUNT");
 		AddExState(flashdata,ROM_size * 0x4000, 0, "FLASH_DATA");
-		AddExState(&flash_state, 1, 0, "FLASH_STATE");
-		AddExState(&flash_mode, 1, 0, "FLASH_MODE");
-		AddExState(&flash_bank, 1, 0, "FLASH_BANK");
-		AddExState(&latcha, 2, 1, "LATA");
 	}
+	AddExState(&flash_state, 1, 0, "FLASH_STATE");
+	AddExState(&flash_mode, 1, 0, "FLASH_MODE");
+	AddExState(&flash_bank, 1, 0, "FLASH_BANK");
+	AddExState(&latcha, 2, 1, "LATA");
+	AddExState(&software_id, 1, 0, "SWID");
 	AddExState(&latche, 1, 0, "LATC");
 	AddExState(&bus_conflict, 1, 0, "BUSC");
 }

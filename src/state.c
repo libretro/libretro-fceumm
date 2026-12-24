@@ -378,37 +378,39 @@ static int WriteStateChunk(state_stream_t *mem, int type, SFORMAT *sf)
    return bsize + 5;
 }
 
-static SFORMAT *CheckS(SFORMAT *sf, uint32_t tsize, char *desc)
+/* Finds the entry a chunk belongs to, 'from' entries or more into the
+ * table. Names repeat, as when a board has two of one chip, so a chunk
+ * is looked for after the one before it. *pos counts entries passed. */
+static SFORMAT *CheckS(SFORMAT *sf, uint32_t tsize, const char *desc,
+      uint32_t from, uint32_t *pos)
 {
-   while (sf->v)
+   for (; sf->v; sf++)
    {
       if (sf->s == (~(uint32_t)0))
       { /* Link to another SFORMAT structure. */
          SFORMAT *tmp;
-         if ((tmp = CheckS((SFORMAT*)sf->v, tsize, desc)))
-            return(tmp);
-         sf++;
+         if ((tmp = CheckS((SFORMAT*)sf->v, tsize, desc, from, pos)))
+            return tmp;
          continue;
       }
-      if (!strncmp(desc, sf->desc, 4))
-      {
-         if (tsize != sf_size(sf->s))
-            return(0);
-         return(sf);
-      }
-      sf++;
+      if ((*pos)++ >= from
+            && !memcmp(desc, sf->desc, 4)
+            && tsize == sf_size(sf->s))
+         return sf;
    }
-   return(0);
+   return NULL;
 }
 
 static int ReadStateChunk(state_stream_t *mem, SFORMAT *sf, int size)
 {
    SFORMAT *tmp;
    size_t temp = mem->pos;
+   uint32_t next = 0;
 
    while (mem->pos < (temp + size))
    {
       uint32_t tsize;
+      uint32_t pos = 0;
       char toa[4];
       /* A short read is a truncated state. */
       if (ss_read(mem, toa, 4) != 4u)
@@ -417,8 +419,15 @@ static int ReadStateChunk(state_stream_t *mem, SFORMAT *sf, int size)
       if (!read32le_mem(&tsize, mem))
          return 0;
 
-      if((tmp = CheckS(sf, tsize, toa)))
+      tmp = CheckS(sf, tsize, toa, next, &pos);
+      if (!tmp && next)
       {
+         pos = 0;
+         tmp = CheckS(sf, tsize, toa, 0, &pos);
+      }
+      if (tmp)
+      {
+         next = pos;
          /* sf_size(tmp->s) was already validated to equal tsize by
           * CheckS, and tmp->v points at the fixed-size in-memory buffer
           * for this state field, so the read is bounded. Still treat a

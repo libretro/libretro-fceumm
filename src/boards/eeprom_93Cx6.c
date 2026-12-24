@@ -8,7 +8,7 @@ uint8_t  eeprom_93Cx6_state;
 uint8_t  eeprom_93Cx6_lastCLK;
 uint8_t  eeprom_93Cx6_writeEnabled;
 uint8_t  eeprom_93Cx6_output;
-size_t eeprom_93Cx6_capacity;
+size_t eeprom_93Cx6_capacity;	/* in words */
 uint8_t  eeprom_93Cx6_wordSize;
 
 static uint8_t STATE_ADDRESS;
@@ -33,7 +33,7 @@ static uint8_t STATE_DATA;
 #define STATE_FINISHED  99
 
 void eeprom_93Cx6_init (size_t capacity, uint8_t wordSize) {
-	eeprom_93Cx6_capacity     =capacity;
+	eeprom_93Cx6_capacity     =wordSize ==16? capacity /2: capacity;
 	eeprom_93Cx6_wordSize     =wordSize;
 	eeprom_93Cx6_address      =0;
 	eeprom_93Cx6_state        =STATE_STANDBY;
@@ -45,6 +45,13 @@ void eeprom_93Cx6_init (size_t capacity, uint8_t wordSize) {
 		STATE_ADDRESS -=2;
 		STATE_DATA -=2;
 	}
+	AddExState(&eeprom_93Cx6_opcode,       1, 0, "93OP");
+	AddExState(&eeprom_93Cx6_data,         2, 1, "93DA");
+	AddExState(&eeprom_93Cx6_address,      2, 1, "93AD");
+	AddExState(&eeprom_93Cx6_state,        1, 0, "93ST");
+	AddExState(&eeprom_93Cx6_lastCLK,      1, 0, "93CL");
+	AddExState(&eeprom_93Cx6_writeEnabled, 1, 0, "93WE");
+	AddExState(&eeprom_93Cx6_output,       1, 0, "93OU");
 }
 
 uint8_t eeprom_93Cx6_read (void) {
@@ -79,6 +86,7 @@ void eeprom_93Cx6_write (uint8_t CS, uint8_t CLK, uint8_t DAT) {
 		}
 		eeprom_93Cx6_state++;
 		if (eeprom_93Cx6_state ==STATE_ADDRESS) {
+			if (eeprom_93Cx6_opcode !=OPCODE_MISC) eeprom_93Cx6_address &=eeprom_93Cx6_capacity -1;
 			switch (eeprom_93Cx6_opcode) {
 				case OPCODE_MISC:
 					eeprom_93Cx6_opcode =(eeprom_93Cx6_address >>(eeprom_93Cx6_wordSize ==16? 6: 7)) + 10;
@@ -94,7 +102,7 @@ void eeprom_93Cx6_write (uint8_t CS, uint8_t CLK, uint8_t DAT) {
 						case OPCODE_ERASEALL:
 							if (eeprom_93Cx6_writeEnabled) {
 								size_t i;
-								for (i =0; i <eeprom_93Cx6_capacity; i++)
+								for (i =0; i <eeprom_93Cx6_capacity *(eeprom_93Cx6_wordSize /8); i++)
 									eeprom_93Cx6_storage[i] = 0xFF;
 								}
 							eeprom_93Cx6_state = STATE_FINISHED;
@@ -124,6 +132,7 @@ void eeprom_93Cx6_write (uint8_t CS, uint8_t CLK, uint8_t DAT) {
 			}
 		} else
 		if (eeprom_93Cx6_state ==STATE_DATA) {
+			if (eeprom_93Cx6_opcode !=OPCODE_READ) eeprom_93Cx6_address &=eeprom_93Cx6_capacity -1;
 			if (eeprom_93Cx6_opcode ==OPCODE_WRITE) {
 				if (eeprom_93Cx6_wordSize ==16) {
 					eeprom_93Cx6_storage[eeprom_93Cx6_address <<1 |0] = eeprom_93Cx6_data &0xFF;

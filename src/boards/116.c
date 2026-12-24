@@ -82,7 +82,7 @@ static void applyMode (uint8_t clear) {
 	GameHBIRQHook = NULL;
 	if (reg &0x02) {
 		MMC1_activate(clear && init &1, sync, MMC1_TYPE_MMC1B, submapper == 2? Huang2_getPRGBank: NULL, NULL, NULL, NULL);
-		if (submapper != 1) MMC1_writeReg(0x8000, 0x80);
+		if (clear && submapper != 1) MMC1_writeReg(0x8000, 0x80);
 		init &= ~1;
 	} else
 	if (reg &0x01) {

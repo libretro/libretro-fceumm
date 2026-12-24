@@ -84,7 +84,8 @@ static void M355Power(void) {
 
 	address = 0;
 
-	pic16c5x_reset(1);
+	if (picrom)
+		pic16c5x_reset(1);
 
 	setprg32(0x8000, 0);
 	setchr8(0);
@@ -100,7 +101,8 @@ static void M355Power(void) {
 
 static void M355Reset(void) {
 	address = 0;
-	pic16c5x_reset(0);
+	if (picrom)
+		pic16c5x_reset(0);
 }
 
 static void M355Close(void) {
@@ -112,10 +114,10 @@ void UNL3DBlock_Init(CartInfo *info) {
 	if (picrom) {
 		pic16c54_init(picrom, pci16c5x_read, pci16c5x_write);
 		pic16c5x_add_statesinfo();
+		MapIRQHook = M355CPUIRQHook;
 	}
 	info->Power = M355Power;
 	info->Reset = M355Reset;
 	info->Close = M355Close;
-	MapIRQHook = M355CPUIRQHook;
 	AddExState(&address, sizeof(address), 1, "ADDR");
 }

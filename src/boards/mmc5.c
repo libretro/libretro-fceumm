@@ -357,7 +357,7 @@ static DECLFW(MMC5_WriteROMRAM) {
 			return;
 	if (MMC5MemIn[(A - 0x6000) >> 13])
 		if (((WRAMMaskEnable[0] & 3) | ((WRAMMaskEnable[1] & 3) << 2)) == 6)
-			Page[A >> 11][A] = V;
+			CartBW(A, V);
 }
 
 static DECLFW(MMC5_ExRAMWr) {

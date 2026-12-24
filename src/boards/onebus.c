@@ -436,6 +436,7 @@ void UNLOneBus_Init(CartInfo *info) {
 	
 	WRAM = (uint8_t*)FCEU_gmalloc(8192);
 	SetupCartPRGMapping(0x10, WRAM, 8192, 1);
+	AddExState(WRAM, 8192, 0, "WRAM");
 }
 
 static void Sync270(void) {

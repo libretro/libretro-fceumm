@@ -58,7 +58,7 @@ static uint8_t MMC1WRAMEnabled(void) {
 
 static DECLFW(MBWRAM) {
 	if (MMC1WRAMEnabled() || is155)
-		Page[A >> 11][A] = V;	/* WRAM is enabled. */
+		CartBW(A, V);	/* WRAM is enabled. */
 }
 
 static DECLFR(MAWRAM) {
