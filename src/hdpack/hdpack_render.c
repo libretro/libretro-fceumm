@@ -67,6 +67,23 @@ static hd_pack_tile *hd_cached_tile;
 static int hd_use_cached_tile;
 static int hd_cache_enabled;
 
+/* Results of the conditions this frame, -1 where not evaluated yet. */
+static int8_t *hd_cond_results;
+
+/* From a tile with conditions, the first tile of its chain that can match
+ * this frame: many tiles can share a key, and most are ruled out for the
+ * whole frame by a memory or frame condition. One per tile for the key
+ * chains, then one per tile for the default chains. */
+typedef struct hd_live_tile
+{
+   uint32_t frame;               /* hd_live_frame when valid */
+   uint32_t tile;                /* (index + 1) * 2, + 1 if a tile on the way
+                                  * rules out hd_cached_tile */
+} hd_live_tile;
+
+static hd_live_tile *hd_live_tiles;
+static uint32_t hd_live_frame;
+
 /* ---- additional-sprite match cache ------------------------------------- */
 
 typedef struct hd_add_node
@@ -141,6 +158,75 @@ static void hd_add_cache_reset(void)
    hd_add_node_count = 0;
 }
 
+/* Memory and frame conditions do not depend on when they are evaluated.
+ * Put them first, unless the list has one that looks at a place on the
+ * picture: drawing can replace the tile there by its fallback. */
+static void hd_sort_conditions(hd_pack_tile *t)
+{
+   uint16_t i, n = 0;
+   for (i = 0; i < t->cond_count; i++)
+   {
+      uint8_t type = hd.conds[t->cond_idx[i]].type;
+      if (type == HD_COND_TILE_AT_POS || type == HD_COND_SPRITE_AT_POS)
+         break;
+   }
+   if (i == t->cond_count)
+   {
+      for (i = 0; i < t->cond_count; i++)
+      {
+         uint16_t idx = t->cond_idx[i];
+         if (hd.conds[idx].use_cache)
+         {
+            uint16_t k;
+            for (k = i; k > n; k--)
+               t->cond_idx[k] = t->cond_idx[k - 1];
+            t->cond_idx[n++] = idx;
+         }
+      }
+   }
+   for (n = 0; n < t->cond_count; n++)
+      if (!hd.conds[t->cond_idx[n]].use_cache)
+         break;
+   t->frame_conds = n;
+}
+
+static void hd_cond_cache_free(void)
+{
+   free(hd_cond_results);
+   free(hd_live_tiles);
+   hd_cond_results = NULL;
+   hd_live_tiles   = NULL;
+}
+
+static int hd_cond_cache_init(void)
+{
+   uint32_t i;
+   hd_cond_cache_free();
+   hd_live_frame   = 0;
+   hd_cond_results = (int8_t*)malloc(hd.cond_count ? hd.cond_count : 1);
+   hd_live_tiles   = (hd_live_tile*)calloc(hd.tile_count ? hd.tile_count : 1,
+         2 * sizeof(hd_live_tile));
+   if (!hd_cond_results || !hd_live_tiles)
+   {
+      hd_cond_cache_free();
+      return 0;
+   }
+   for (i = 0; i < hd.tile_count; i++)
+      hd_sort_conditions(&hd.tiles[i]);
+   return 1;
+}
+
+static void hd_cond_cache_reset(void)
+{
+   memset(hd_cond_results, -1, hd.cond_count);
+   if (!++hd_live_frame)
+   {
+      memset(hd_live_tiles, 0,
+            (size_t)hd.tile_count * 2 * sizeof(hd_live_tile));
+      hd_live_frame = 1;
+   }
+}
+
 int hd_render_init(void)
 {
    uint32_t pixels = (HD_SCREEN_WIDTH * hd.scale) *
@@ -158,7 +244,7 @@ int hd_render_init(void)
       hd_frame_pixels = pixels;
    }
    memset(hd_frame_buf, 0, pixels * sizeof(uint32_t));
-   return hd_add_cache_init();
+   return hd_cond_cache_init() && hd_add_cache_init();
 }
 
 void hd_render_free(void)
@@ -167,6 +253,7 @@ void hd_render_free(void)
       free(hd_frame_buf);
    hd_frame_buf = NULL;
    hd_frame_pixels = 0;
+   hd_cond_cache_free();
    hd_add_cache_free();
 }
 
@@ -340,23 +427,25 @@ static int hd_cond_check_internal(const hd_condition *c, int x, int y,
 static int hd_cond_check(uint16_t idx, int x, int y,
       const hd_ppu_tile_info *tile)
 {
-   hd_condition *c = &hd.conds[idx];
-   int result;
-   if (c->result_cache >= 0)
-      return c->result_cache;
+   const hd_condition *c;
+   int result = hd_cond_results[idx];
+   if (result >= 0)
+      return result;
+   c = &hd.conds[idx];
    result = hd_cond_check_internal(c, x, y, tile);
    if (c->negate)
       result = !result;
    if (c->use_cache)
-      c->result_cache = (int8_t)(result ? 1 : 0);
+      hd_cond_results[idx] = (int8_t)(result ? 1 : 0);
    return result;
 }
 
-static int hd_tile_matches_conditions(const hd_pack_tile *t, int x, int y,
-      const hd_ppu_tile_info *tile)
+/* Whether conditions `from` up to `to` of a tile all hold. */
+static INLINE int hd_tile_matches_conditions(const hd_pack_tile *t,
+      uint16_t from, uint16_t to, int x, int y, const hd_ppu_tile_info *tile)
 {
    uint16_t i;
-   for (i = 0; i < t->cond_count; i++)
+   for (i = from; i < to; i++)
    {
       if (!hd_cond_check(t->cond_idx[i], x, y, tile))
          return 0;
@@ -849,6 +938,55 @@ static INLINE int hd_draw_background_layer(uint8_t cfg_index, uint32_t x,
 
 /* ---- tile lookup ------------------------------------------------------------ */
 
+/* Fill in hd_live_tiles for the chain from `first` on. */
+static uint32_t hd_find_live_tile(int32_t first, int is_default, int x,
+      int y, const hd_ppu_tile_info *tile, hd_live_tile *live)
+{
+   uint32_t next = 0;
+   do
+   {
+      const hd_pack_tile *t = &hd.tiles[first];
+      next |= t->force_disable_cache;
+      if (hd_tile_matches_conditions(t, 0, t->frame_conds, x, y, tile))
+      {
+         next |= ((uint32_t)first + 1) << 1;
+         break;
+      }
+      first = is_default ? t->next_in_default : t->next_in_key;
+   } while (first >= 0);
+   live->frame = hd_live_frame;
+   live->tile  = next;
+   return next;
+}
+
+/* The first tile that matches in the chain from `first` on, which has
+ * conditions. */
+static hd_pack_tile *hd_match_chain(int32_t first, int is_default, int x,
+      int y, const hd_ppu_tile_info *tile, int *disable_cache)
+{
+   hd_live_tile *lives = hd_live_tiles + (is_default ? hd.tile_count : 0);
+
+   do
+   {
+      hd_live_tile *live = &lives[first];
+      uint32_t next      = live->tile;
+      hd_pack_tile *t;
+
+      if (live->frame != hd_live_frame)
+         next = hd_find_live_tile(first, is_default, x, y, tile, live);
+      if (disable_cache && (next & 1))
+         *disable_cache = 1;
+      if (next < 2)
+         break;
+      t = &hd.tiles[(next >> 1) - 1];
+      if (hd_tile_matches_conditions(t, t->frame_conds, t->cond_count, x, y,
+               tile))
+         return t;
+      first = is_default ? t->next_in_default : t->next_in_key;
+   } while (first >= 0);
+   return NULL;
+}
+
 static hd_pack_tile *hd_get_matching_tile(uint32_t x, uint32_t y,
       hd_ppu_tile_info *tile, int *disable_cache)
 {
@@ -892,28 +1030,16 @@ static hd_pack_tile *hd_get_matching_tile(uint32_t x, uint32_t y,
       }
    }
 
-   while (first >= 0)
-   {
-      hd_pack_tile *t = &hd.tiles[first];
-      if (disable_cache && t->force_disable_cache)
-         *disable_cache = 1;
-      if (hd_tile_matches_conditions(t, (int)x, (int)y, tile))
-         return t;
-      first = t->next_in_key;
-   }
-   return NULL;
+   if (first < 0)
+      return NULL;
+   if (!hd.tiles[first].cond_count)
+      return &hd.tiles[first];
+   return hd_match_chain(first, 0, (int)x, (int)y, tile, disable_cache);
 
 walk_default:
-   while (first >= 0)
-   {
-      hd_pack_tile *t = &hd.tiles[first];
-      if (disable_cache && t->force_disable_cache)
-         *disable_cache = 1;
-      if (hd_tile_matches_conditions(t, (int)x, (int)y, tile))
-         return t;
-      first = t->next_in_default;
-   }
-   return NULL;
+   if (!hd.tiles[first].cond_count)
+      return &hd.tiles[first];
+   return hd_match_chain(first, 1, (int)x, (int)y, tile, disable_cache);
 }
 
 static hd_pack_tile *hd_get_cached_matching_tile(uint32_t x, uint32_t y,
@@ -1421,9 +1547,7 @@ static void hd_process_grayscale_emphasis(int line, uint32_t *out,
 
 const uint32_t *HDNes_ComposeFrame(void)
 {
-
    uint32_t screen_width = HD_SCREEN_WIDTH * hd.scale;
-   uint32_t i;
    int layer;
    int y;
 
@@ -1431,8 +1555,7 @@ const uint32_t *HDNes_ComposeFrame(void)
       return NULL;
 
    /* per-frame condition cache reset */
-   for (i = 0; i < hd.cond_count; i++)
-      hd.conds[i].result_cache = -1;
+   hd_cond_cache_reset();
 
    /* palette */
    if (hd.has_custom_palette)

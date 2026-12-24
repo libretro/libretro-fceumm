@@ -15,6 +15,8 @@
  *   fallback   automaticFallbackTiles draws a tile the pack defines for
  *              one that looks the same, and <fallback> goes before it
  *   names      of two conditions with one name the first one counts
+ *   chain      of many tiles for one key the first one whose conditions
+ *              hold is drawn, whichever kind of condition rules out others
  *   malformed  packs with numbers far out of range, or missing, load and
  *              run, and what they place outside the picture stays there
  *
@@ -590,6 +592,29 @@ static int test_names(void)
    return test_packs("names", list, 2);
 }
 
+static int test_chain(void)
+{
+   /* $0010 counts frames from 1. Tiles at 9999,9999 draw nothing. */
+#define CONDS "<condition>no,memoryCheckConstant,0010,==,F0\n" \
+              "<condition>yes,memoryCheckConstant,0010,>,0\n" \
+              "<condition>left,positionCheckX,<,128\n" \
+              "<condition>right,positionCheckX,>=,128\n<img>a.dds\n"
+   static const pack_case list[] = {
+      { CONDS "[no]<tile>0,1,00000000,9999,9999,1,Y\n"
+              "[right&yes]<tile>0,1,00000000,9999,9999,1,Y\n"
+              "[no&left]<tile>0,1,00000000,9999,9999,1,Y\n"
+              "[left&yes]<tile>0,1,00000000,0,0,1,Y\n"
+              "<tile>0,1,00000000,9999,9999,1,Y\n", 64 },
+      { CONDS "[no]<tile>0,1,00000000,0,0,1,Y\n"
+              "[yes&left]<tile>0,1,00000000,9999,9999,1,Y\n"
+              "[yes]<tile>0,1,00000000,0,0,1,Y\n", 0 },
+      { CONDS "[no]<tile>0,1,00000000,0,0,1,Y\n"
+              "[no&left]<tile>0,1,00000000,0,0,1,Y\n", 0 }
+   };
+#undef CONDS
+   return test_packs("chain", list, (int)(sizeof(list) / sizeof(list[0])));
+}
+
 static int test_malformed(void)
 {
    static const pack_case list[] = {
@@ -655,6 +680,7 @@ int main(int argc, char **argv)
    fail += test_order();
    fail += test_fallback();
    fail += test_names();
+   fail += test_chain();
    fail += test_malformed();
    remove_files();
    printf("%s\n", fail ? "FAIL" : "PASS");

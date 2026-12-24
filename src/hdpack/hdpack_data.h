@@ -121,8 +121,7 @@ typedef struct hd_condition
    char name[HD_COND_NAME_LEN];
    uint8_t type;                 /* enum hd_cond_type */
    uint8_t negate;               /* name started with '!' */
-   uint8_t use_cache;
-   int8_t  result_cache;         /* -1 = not evaluated this frame */
+   uint8_t use_cache;            /* one result for the whole frame */
 
    /* tile/sprite conditions */
    int32_t  tile_x;
@@ -184,6 +183,7 @@ typedef struct hd_pack_tile
 
    uint16_t *cond_idx;
    uint16_t  cond_count;
+   uint16_t  frame_conds;        /* leading ones with use_cache set */
    uint8_t   force_disable_cache;
 
    const uint32_t *hd_data;      /* width * height ARGB, lent by the tile's

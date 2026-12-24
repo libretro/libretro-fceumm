@@ -483,7 +483,6 @@ static hd_condition *hd_new_condition(void)
    }
    c = &hd.conds[hd.cond_count++];
    memset(c, 0, sizeof(*c));
-   c->result_cache = -1;
    c->tile_index = -1;
    c->watch_slot_a = -1;
    c->watch_slot_b = -1;
