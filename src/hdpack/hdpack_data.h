@@ -140,6 +140,7 @@ typedef struct hd_condition
    uint8_t  mask;
    int16_t  watch_slot_a;        /* resolved watch indices */
    int16_t  watch_slot_b;
+   int32_t  next_in_name;        /* chain within the name bucket */
 
    /* frameRange (reuses operand_a/operand_b) / position checks
     * (reuses op/operand_b) / sprite palette (reuses operand_a) */
@@ -320,8 +321,8 @@ typedef struct hd_pack
    /* resolved after game load */
    uint8_t  is_chr_ram_game;
 
-   /* runtime fallback map (auto + explicit); simple sorted array */
-   hd_fallback *fallback_map;
+   /* runtime fallback map (auto + explicit) */
+   int32_t     *fallback_map;    /* by CHR ROM tile; -1 for none */
    uint32_t     fallback_map_count;
 
    char pack_dir[1024];
@@ -329,6 +330,11 @@ typedef struct hd_pack
 
 extern hd_pack hd;
 extern hd_screen_info hd_screen;
+
+/* The tile to try when the pack has nothing for `index`, or -1. */
+#define HD_FALLBACK_TILE(index) \
+   ((uint32_t)(index) < hd.fallback_map_count ? \
+      hd.fallback_map[(uint32_t)(index)] : -1)
 
 /* hdpack_image.c */
 int  hd_bitmap_decode(hd_bitmap *bmp);        /* 1 on ok */
@@ -338,7 +344,6 @@ void hd_bitmap_free(hd_bitmap *bmp);
 /* hdpack_load.c helpers shared with other units */
 void hd_log(const char *fmt, ...);
 int  hd_pack_read_file(const char *filename, uint8_t **data, size_t *size);
-int32_t hd_get_fallback_tile(int32_t tile_index);
 uint32_t hd_tile_key_hash(const hd_tile_key *key);
 int hd_tile_key_equal(const hd_tile_key *a, const hd_tile_key *b);
 int32_t hd_map_find(const hd_tile_map *map, const hd_tile_key *key);

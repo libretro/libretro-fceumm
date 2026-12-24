@@ -12,6 +12,9 @@
  *              the core option says to keep the limit
  *   reset      after a reset the pack shows what the PPU does: nothing
  *   order      of two tiles for the same key the first one is drawn
+ *   fallback   automaticFallbackTiles draws a tile the pack defines for
+ *              one that looks the same, and <fallback> goes before it
+ *   names      of two conditions with one name the first one counts
  *   malformed  packs with numbers far out of range, or missing, load and
  *              run, and what they place outside the picture stays there
  *
@@ -187,7 +190,7 @@ static int write_rom(int mapper, unsigned y, unsigned count)
    prg[0x7FFF] = (unsigned char)(idle >> 8);
 
    memset(chr, 0, sizeof(chr));
-   memset(chr + 16, 0xFF, 16);
+   memset(chr + 16, 0xFF, 3 * 16);    /* tiles 1 to 3 look the same */
    memset(hdr, 0, sizeof(hdr));
    memcpy(hdr, "NES\x1A", 4);
    hdr[4] = 2;
@@ -557,6 +560,36 @@ static int test_order(void)
    return test_packs("order", list, 2);
 }
 
+static int test_fallback(void)
+{
+   /* The sprite is tile 1. */
+#define AUTO "<options>automaticFallbackTiles\n<img>a.dds\n"
+   static const pack_case list[] = {
+      { "<img>a.dds\n<tile>0,2,00000000,0,0,1,Y\n", 0 },
+      { AUTO "<tile>0,2,00000000,0,0,1,Y\n", 64 },
+      { AUTO "<tile>0,4,00000000,0,0,1,Y\n", 0 },
+      { AUTO "<tile>0,3,00000000,9999,9999,1,Y\n"
+             "<tile>0,2,00000000,0,0,1,Y\n", 0 },
+      { AUTO "<fallback>1,2\n<tile>0,3,00000000,9999,9999,1,Y\n"
+             "<tile>0,2,00000000,0,0,1,Y\n", 64 },
+      { "<img>a.dds\n<fallback>1,3\n<fallback>1,4\n"
+        "<tile>0,4,00000000,0,0,1,Y\n", 64 }
+   };
+#undef AUTO
+   return test_packs("fallback", list, (int)(sizeof(list) / sizeof(list[0])));
+}
+
+static int test_names(void)
+{
+   static const pack_case list[] = {
+      { "<condition>c,frameRange,9,0\n<condition>c,frameRange,9,9\n"
+        "<img>a.dds\n[c]<tile>0,1,00000000,0,0,1,Y\n", 64 },
+      { "<condition>c,frameRange,9,9\n<condition>c,frameRange,9,0\n"
+        "<img>a.dds\n[c]<tile>0,1,00000000,0,0,1,Y\n", 0 }
+   };
+   return test_packs("names", list, 2);
+}
+
 static int test_malformed(void)
 {
    static const pack_case list[] = {
@@ -620,6 +653,8 @@ int main(int argc, char **argv)
    fail += test_limit();
    fail += test_reset();
    fail += test_order();
+   fail += test_fallback();
+   fail += test_names();
    fail += test_malformed();
    remove_files();
    printf("%s\n", fail ? "FAIL" : "PASS");

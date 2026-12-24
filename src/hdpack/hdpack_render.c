@@ -190,7 +190,7 @@ static int hd_tile_matches_cond(const hd_condition *c,
       if (target->palette_colors != c->palette_colors && !c->ignore_palette)
          return 0;
       return target->tile_index == c->tile_index ||
-            hd_get_fallback_tile(target->tile_index) == c->tile_index;
+            HD_FALLBACK_TILE(target->tile_index) == c->tile_index;
    }
    if (c->ignore_palette)
       return memcmp(target->tile_data, c->tile_data, 16) == 0;
@@ -860,7 +860,7 @@ static hd_pack_tile *hd_get_matching_tile(uint32_t x, uint32_t y,
 
    if (first < 0)
    {
-      int32_t fallback = hd_get_fallback_tile(tile->tile_index);
+      int32_t fallback = HD_FALLBACK_TILE(tile->tile_index);
       if (fallback >= 0)
       {
          int32_t org = key.tile_index;
@@ -1006,7 +1006,7 @@ restart:
          if (a->ignore_palette ||
                key.palette_colors == a->original.palette_colors)
          {
-            if (hd_get_fallback_tile(key.tile_index) ==
+            if (HD_FALLBACK_TILE(key.tile_index) ==
                   a->original.tile_index)
                match = 1;
          }

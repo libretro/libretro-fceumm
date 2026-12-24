@@ -340,31 +340,105 @@ static void hd_map_insert(hd_tile_map *map, const hd_tile_key *key,
 
 /* ---- fallback map ------------------------------------------------------ */
 
-int32_t hd_get_fallback_tile(int32_t tile_index)
+/* CHR ROM tiles with the same picture, as far as the pack defines them:
+ * the first such tile in pack order and the first other one. */
+typedef struct hd_twin
 {
-   uint32_t lo = 0;
-   uint32_t hi = hd.fallback_map_count;
-   while (lo < hi)
-   {
-      uint32_t mid = (lo + hi) >> 1;
-      if (hd.fallback_map[mid].tile_index < tile_index)
-         lo = mid + 1;
-      else
-         hi = mid;
-   }
-   if (lo < hd.fallback_map_count &&
-         hd.fallback_map[lo].tile_index == tile_index)
-      return hd.fallback_map[lo].fallback_index;
-   return -1;
+   int32_t first;                /* -1 when unused */
+   int32_t second;
+} hd_twin;
+
+static uint32_t hd_chr_hash(const uint8_t *p)
+{
+   uint32_t h = 2166136261u;
+   int i;
+   for (i = 0; i < 16; i++)
+      h = (h ^ p[i]) * 16777619u;
+   return h ^ (h >> 15);
 }
 
-static int hd_fallback_cmp(const void *a, const void *b)
+static hd_twin *hd_twin_find(hd_twin *twins, uint32_t mask,
+      const uint8_t *data)
 {
-   const hd_fallback *fa = (const hd_fallback*)a;
-   const hd_fallback *fb = (const hd_fallback*)b;
-   if (fa->tile_index < fb->tile_index) return -1;
-   if (fa->tile_index > fb->tile_index) return 1;
-   return 0;
+   uint32_t idx = hd_chr_hash(data) & mask;
+   while (twins[idx].first >= 0 &&
+         memcmp(VROM + (size_t)twins[idx].first * 16, data, 16))
+      idx = (idx + 1) & mask;
+   return &twins[idx];
+}
+
+/* Give each CHR ROM tile the first tile of the pack, other than itself,
+ * that looks the same. Blank tiles get none. */
+static void hd_find_auto_fallbacks(int32_t *map, uint32_t tile_count)
+{
+   static const uint8_t blank[16] = {0};
+   hd_twin *twins;
+   uint32_t most = tile_count < hd.tile_count ? tile_count : hd.tile_count;
+   uint32_t cap  = 16;
+   uint32_t i;
+
+   while (cap < most * 2)
+      cap <<= 1;
+   twins = (hd_twin*)malloc(cap * sizeof(hd_twin));
+   if (!twins)
+      return;
+   for (i = 0; i < cap; i++)
+      twins[i].first = twins[i].second = -1;
+
+   for (i = 0; i < hd.tile_count; i++)
+   {
+      int32_t ti = hd.tiles[i].key.tile_index;
+      hd_twin *w;
+      if (ti < 0 || (uint32_t)ti >= tile_count)
+         continue;
+      w = hd_twin_find(twins, cap - 1, VROM + (size_t)ti * 16);
+      if (w->first < 0)
+         w->first = ti;
+      else if (w->second < 0 && w->first != ti)
+         w->second = ti;
+   }
+   for (i = 0; i < tile_count; i++)
+   {
+      const uint8_t *data = VROM + (size_t)i * 16;
+      if (memcmp(data, blank, 16))
+      {
+         const hd_twin *w = hd_twin_find(twins, cap - 1, data);
+         map[i] = w->first == (int32_t)i ? w->second : w->first;
+      }
+   }
+   free(twins);
+}
+
+/* The fallback of every CHR ROM tile: a tile the pack defines that looks
+ * the same, if the pack asks for that, and the <fallback> entries, which
+ * take precedence. */
+static void hd_build_fallback_map(void)
+{
+   uint32_t tile_count = VROM_size * 512;
+   uint32_t i;
+
+   if (hd.fallback_map)
+      free(hd.fallback_map);
+   hd.fallback_map = NULL;
+   hd.fallback_map_count = 0;
+
+   if (hd.is_chr_ram_game || (!hd.fallback_count &&
+            !(hd.option_flags & HD_OPT_AUTO_FALLBACK_TILES)))
+      return;
+   hd.fallback_map = (int32_t*)malloc(tile_count * sizeof(int32_t));
+   if (!hd.fallback_map)
+      return;
+   hd.fallback_map_count = tile_count;
+   for (i = 0; i < tile_count; i++)
+      hd.fallback_map[i] = -1;
+   if (hd.option_flags & HD_OPT_AUTO_FALLBACK_TILES)
+      hd_find_auto_fallbacks(hd.fallback_map, tile_count);
+   for (i = 0; i < hd.fallback_count; i++)
+   {
+      uint32_t t = (uint32_t)hd.fallbacks[i].tile_index;
+      if (t < tile_count)
+         hd.fallback_map[t] = hd.fallbacks[i].fallback_index;
+   }
 }
 
 /* ---- growable arrays --------------------------------------------------- */
@@ -416,15 +490,36 @@ static hd_condition *hd_new_condition(void)
    return c;
 }
 
+/* Conditions by name. Every tag that has conditions looks them up, and
+ * large packs have thousands of both. */
+#define HD_NAME_BUCKETS 1024
+static int32_t hd_cond_buckets[HD_NAME_BUCKETS];
+
+static int32_t *hd_condition_bucket(const char *name)
+{
+   uint32_t h = 2166136261u;
+   while (*name)
+      h = (h ^ (uint8_t)*name++) * 16777619u;
+   return &hd_cond_buckets[(h ^ (h >> 16)) & (HD_NAME_BUCKETS - 1)];
+}
+
+/* Make the newest condition known by its name, once it is valid. */
+static void hd_name_condition(hd_condition *c)
+{
+   int32_t *bucket = hd_condition_bucket(c->name);
+   c->next_in_name = *bucket;
+   *bucket         = (int32_t)(c - hd.conds);
+}
+
+/* Of two conditions with one name, the first one counts. */
 static int32_t hd_find_condition(const char *name)
 {
-   uint32_t i;
-   for (i = 0; i < hd.cond_count; i++)
-   {
+   int32_t found = -1;
+   int32_t i;
+   for (i = *hd_condition_bucket(name); i >= 0; i = hd.conds[i].next_in_name)
       if (strcmp(hd.conds[i].name, name) == 0)
-         return (int32_t)i;
-   }
-   return -1;
+         found = i;
+   return found;
 }
 
 static void hd_watch_add(uint32_t addr)
@@ -468,6 +563,7 @@ static void hd_add_global_condition(const char *name, int type,
       c->negate = (uint8_t)neg;
       c->use_cache = 0;
       c->operand_a = operand_a;
+      hd_name_condition(c);
    }
 }
 
@@ -1061,6 +1157,7 @@ static void hd_process_condition(char **tok, int ntok, int inverted)
       default:
          break;
    }
+   hd_name_condition(c);
 }
 
 static int32_t hd_find_bg_bitmap(const char *name)
@@ -1639,7 +1736,10 @@ static int hd_parse_definition(uint8_t *def, size_t len)
 
 static void hd_reset_data(void)
 {
+   int i;
    memset(&hd, 0, sizeof(hd));
+   for (i = 0; i < HD_NAME_BUCKETS; i++)
+      hd_cond_buckets[i] = -1;
    hd.scale = 1;
    memset(&hd_screen, 0, sizeof(hd_screen));
    hd_current_line = 0;
@@ -1744,94 +1844,7 @@ void HDNes_PostLoadInit(void)
    }
    hd.addition_count = n;
 
-   /* Build the runtime fallback map: automatic fallbacks (identical CHR
-    * ROM tiles mapping onto tiles the pack defines) plus the explicit
-    * <fallback> entries, which take precedence. */
-   if (hd.fallback_map)
-   {
-      free(hd.fallback_map);
-      hd.fallback_map = NULL;
-   }
-   hd.fallback_map_count = 0;
-
-   if (!hd.is_chr_ram_game)
-   {
-      uint32_t alloc = hd.fallback_count + 64;
-      hd_fallback *map = (hd_fallback*)malloc(alloc * sizeof(hd_fallback));
-      uint32_t count = 0;
-
-      if (map && (hd.option_flags & HD_OPT_AUTO_FALLBACK_TILES))
-      {
-         int32_t chr_bytes = (int32_t)(VROM_size * 8192);
-         int32_t tile_count = chr_bytes / 16;
-         int32_t t;
-         static const uint8_t blank[16] = {0};
-
-         for (t = 0; t < tile_count; t++)
-         {
-            const uint8_t *td = VROM + t * 16;
-            uint32_t j;
-            if (memcmp(td, blank, 16) == 0)
-               continue;
-            for (j = 0; j < hd.tile_count; j++)
-            {
-               int32_t ti = hd.tiles[j].key.tile_index;
-               if (ti < 0 || ti == t || ti >= tile_count)
-                  continue;
-               if (memcmp(VROM + ti * 16, td, 16) == 0)
-               {
-                  if (count == alloc)
-                  {
-                     hd_fallback *nm = (hd_fallback*)realloc(map,
-                           alloc * 2 * sizeof(hd_fallback));
-                     if (!nm)
-                        break;
-                     map = nm;
-                     alloc *= 2;
-                  }
-                  map[count].tile_index = t;
-                  map[count].fallback_index = ti;
-                  count++;
-                  break;
-               }
-            }
-         }
-      }
-
-      if (map)
-      {
-         for (i = 0; i < hd.fallback_count; i++)
-         {
-            uint32_t j;
-            int found = 0;
-            for (j = 0; j < count; j++)
-            {
-               if (map[j].tile_index == hd.fallbacks[i].tile_index)
-               {
-                  map[j].fallback_index = hd.fallbacks[i].fallback_index;
-                  found = 1;
-                  break;
-               }
-            }
-            if (!found)
-            {
-               if (count == alloc)
-               {
-                  hd_fallback *nm = (hd_fallback*)realloc(map,
-                        alloc * 2 * sizeof(hd_fallback));
-                  if (!nm)
-                     break;
-                  map = nm;
-                  alloc *= 2;
-               }
-               map[count++] = hd.fallbacks[i];
-            }
-         }
-         qsort(map, count, sizeof(hd_fallback), hd_fallback_cmp);
-         hd.fallback_map = map;
-         hd.fallback_map_count = count;
-      }
-   }
+   hd_build_fallback_map();
 
    /* Resolve memory-condition operands to watch slots. */
    for (i = 0; i < hd.cond_count; i++)
