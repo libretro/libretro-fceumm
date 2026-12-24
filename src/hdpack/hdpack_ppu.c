@@ -14,8 +14,8 @@
  *
  *  3. DoLine calls HDNes_RecordLine right before CopySprites, when the
  *     line's XBuf still contains pure background pixels (including the
- *     0x40 transparency marker), and the per-pixel hd_ppu_pixel_info
- *     records are assembled from stages 1+2.
+ *     0x40 transparency marker). The line's palettes are resolved, and
+ *     each pixel gets references to the sprites covering it.
  */
 
 #include <stdio.h>
@@ -41,53 +41,36 @@ extern uint32_t TempAddr;
 #define HD_ATR_HFLIP   0x40
 #define HD_ATR_SPBACK  0x20
 
-typedef struct hd_bg_fetch
-{
-   int32_t abs_index;
-   uint8_t data[16];
-   uint8_t pal;                  /* 2-bit attribute palette */
-   uint8_t fine_y;
-   uint8_t valid;
-} hd_bg_fetch;
-
-typedef struct hd_sprite_rec
-{
-   int32_t abs_index;
-   uint8_t data[16];
-   uint8_t x;
-   uint8_t atr;
-   uint8_t row;                  /* source row within the 8x8 tile */
-   uint8_t ca0;
-   uint8_t ca1;
-   uint8_t valid;
-} hd_sprite_rec;
-
-static hd_bg_fetch hd_bg_slots[HD_BG_FETCH_SLOTS];
-static uint8_t hd_bg_group_x[HD_BG_GROUPS];
-static hd_sprite_rec hd_sprites[HD_MAX_LINE_SPRITES];
-static int hd_sprite_max = 0;
-static int hd_cur_line = -1;
+static hd_line *hd_cur;          /* line whose background is fetched */
+static int hd_sprite_line;       /* line the last sprites were fetched for */
 
 int hd_ppu_init(void)
 {
-   if (!hd_screen.pixels)
+   int i;
+   if (!hd_screen.lines)
    {
-      hd_screen.pixels = (hd_ppu_pixel_info*)calloc(HD_PIXEL_COUNT,
-            sizeof(hd_ppu_pixel_info));
-      if (!hd_screen.pixels)
+      hd_screen.lines = (hd_line*)malloc(
+            (HD_SCREEN_HEIGHT + 1) * sizeof(hd_line));
+      if (!hd_screen.lines)
          return 0;
    }
-   memset(hd_bg_slots, 0, sizeof(hd_bg_slots));
-   memset(hd_sprites, 0, sizeof(hd_sprites));
-   hd_sprite_max = 0;
-   hd_cur_line = -1;
+   memset(hd_screen.lines, 0, (HD_SCREEN_HEIGHT + 1) * sizeof(hd_line));
+   for (i = 0; i <= HD_SCREEN_HEIGHT; i++)
+   {
+      hd_screen.lines[i].bg_start = HD_SCREEN_WIDTH;
+      memset(hd_screen.lines[i].color, 0x40, HD_SCREEN_WIDTH);
+   }
+   hd_cur         = &hd_screen.lines[HD_SCREEN_HEIGHT];
+   hd_sprite_line = HD_SCREEN_HEIGHT;
    hd_screen.frame_number = 0;
    return 1;
 }
 
 void hd_ppu_free(void)
 {
-   /* hd_screen.pixels is freed by HDNes_Unload */
+   if (hd_screen.lines)
+      free(hd_screen.lines);
+   hd_screen.lines = NULL;
 }
 
 /* Resolve a CHR pointer to an absolute CHR ROM tile index; -1 when the
@@ -120,35 +103,40 @@ static int32_t hd_chr_ram_index(const uint8_t *tile_base)
 
 void HDNes_LineStart(int line)
 {
+   if (line < 0 || line >= HD_SCREEN_HEIGHT)
+      return;
+   hd_screen.line_tmp_vram_addr[line] = (uint16_t)(TempAddr & 0x7FFF);
+   hd_screen.line_x_scroll[line] = (uint8_t)(XOffset & 7);
+}
+
+void HDNes_LineFetchStart(int line)
+{
    int i;
    if (line < 0 || line >= HD_SCREEN_HEIGHT)
       return;
-   hd_cur_line = line;
-   hd_screen.line_tmp_vram_addr[line] = (uint16_t)(TempAddr & 0x7FFF);
-   hd_screen.line_x_scroll[line] = (uint8_t)(XOffset & 7);
+   hd_cur = &hd_screen.lines[line];
    for (i = 0; i < HD_BG_FETCH_SLOTS; i++)
-      hd_bg_slots[i].valid = 0;
-   for (i = 0; i < HD_BG_GROUPS; i++)
-      hd_bg_group_x[i] = XOffset & 7;
+      hd_cur->bg[i].key.tile_index = HD_NO_TILE;
+   memset(hd_cur->group_x, XOffset & 7, HD_BG_GROUPS);
 }
 
 void HDNes_RecordBgFetch(int slot, uint8_t *tile_base, uint8_t attr_pal,
       uint8_t fine_y)
 {
-   hd_bg_fetch *f;
+   hd_tile_rec *f;
    if (slot < 0 || slot >= HD_BG_FETCH_SLOTS)
       return;
-   f = &hd_bg_slots[slot];
-   f->pal = attr_pal & 3;
-   f->fine_y = fine_y & 7;
+   f = &hd_cur->bg[slot];
+   f->palette_offset = (uint8_t)((attr_pal & 3) << 2);
+   f->offset_y = fine_y & 7;
    if (hd.is_chr_ram_game)
    {
-      f->abs_index = hd_chr_ram_index(tile_base);
-      memcpy(f->data, tile_base, 16);
+      f->key.is_chr_ram = 1;
+      f->key.tile_index = hd_chr_ram_index(tile_base);
+      memcpy(f->key.tile_data, tile_base, 16);
    }
    else
-      f->abs_index = hd_chr_index(tile_base);
-   f->valid = 1;
+      f->key.tile_index = hd_chr_index(tile_base);
 }
 
 /* The PPU shows nothing for its first frames after a power-on or reset,
@@ -156,9 +144,14 @@ void HDNes_RecordBgFetch(int slot, uint8_t *tile_base, uint8_t attr_pal,
 void HDNes_BlankFrame(void)
 {
    int i;
-   memset(hd_screen.pixels, 0, HD_PIXEL_COUNT * sizeof(*hd_screen.pixels));
-   for (i = 0; i < HD_PIXEL_COUNT; i++)
-      hd_screen.pixels[i].tile.tile_index = HD_NO_TILE;
+   for (i = 0; i < HD_SCREEN_HEIGHT; i++)
+   {
+      hd_line *l  = &hd_screen.lines[i];
+      l->bg_start = HD_SCREEN_WIDTH;
+      l->backdrop = 0;
+      memset(l->ref_count, 0, sizeof(l->ref_count));
+      memset(l->color, 0x40, sizeof(l->color));
+   }
    memset(hd_screen.line_tmp_vram_addr, 0,
          sizeof(hd_screen.line_tmp_vram_addr));
    memset(hd_screen.line_x_scroll, 0, sizeof(hd_screen.line_x_scroll));
@@ -169,39 +162,42 @@ void HDNes_BlankFrame(void)
 void HDNes_RecordBgGroup(int group, uint8_t xoffset)
 {
    if (group >= 0 && group < HD_BG_GROUPS)
-      hd_bg_group_x[group] = xoffset & 7;
+      hd_cur->group_x[group] = xoffset & 7;
 }
 
-void HDNes_SpriteFetchStart(void)
+void HDNes_SpriteFetchStart(int line)
 {
-   int i;
-   for (i = 0; i < hd_sprite_max; i++)
-      hd_sprites[i].valid = 0;
-   hd_sprite_max = 0;
+   if (line < 0 || line > HD_SCREEN_HEIGHT)
+      line = HD_SCREEN_HEIGHT;
+   hd_sprite_line = line;
+   hd_screen.lines[line].sprite_count = 0;
 }
 
 void HDNes_RecordSprite(int slot, uint8_t sx, uint8_t atr,
       uint8_t *tile_base, uint8_t row, uint8_t ca0, uint8_t ca1)
 {
-   hd_sprite_rec *s;
+   hd_line *l = &hd_screen.lines[hd_sprite_line];
+   hd_tile_rec *s;
    if (slot < 0 || slot >= HD_MAX_LINE_SPRITES)
       return;
-   s = &hd_sprites[slot];
+   s = &l->sprites[slot];
    s->x = sx;
-   s->atr = atr;
-   s->row = row & 7;
+   s->offset_y = row & 7;
+   s->hmirror = (atr & HD_ATR_HFLIP) ? 1 : 0;
+   s->vmirror = (atr & HD_ATR_VFLIP) ? 1 : 0;
+   s->bg_priority = (atr & HD_ATR_SPBACK) ? 1 : 0;
+   s->palette_offset = (uint8_t)(0x10 + ((atr & 3) << 2));
    s->ca0 = ca0;
    s->ca1 = ca1;
    if (hd.is_chr_ram_game)
    {
-      s->abs_index = hd_chr_ram_index(tile_base);
-      memcpy(s->data, tile_base, 16);
+      s->key.is_chr_ram = 1;
+      s->key.tile_index = hd_chr_ram_index(tile_base);
+      memcpy(s->key.tile_data, tile_base, 16);
    }
    else
-      s->abs_index = hd_chr_index(tile_base);
-   s->valid = 1;
-   if (slot + 1 > hd_sprite_max)
-      hd_sprite_max = slot + 1;
+      s->key.tile_index = hd_chr_index(tile_base);
+   l->sprite_count = (uint8_t)(slot + 1);
 }
 
 static uint8_t hd_read_palette_ram(uint32_t addr)
@@ -214,157 +210,90 @@ static uint8_t hd_read_palette_ram(uint32_t addr)
    return PALRAM[0] & 0x3F;
 }
 
+/* The palette as Mesen puts it in a tile key: colours 1 to 3, and what
+ * colour 0 shows on top. */
+static uint32_t hd_palette_key(unsigned base, uint32_t top)
+{
+   return (uint32_t)PALRAM[base + 3] |
+         ((uint32_t)PALRAM[base + 2] << 8) |
+         ((uint32_t)PALRAM[base + 1] << 16) |
+         (hd.version >= 100 ? top << 24 : 0);
+}
+
+/* Reference sprite `n` from the pixels it covers. */
+static void hd_reference_sprite(hd_line *l, int line, int n, int start)
+{
+   hd_tile_rec *s = &l->sprites[n];
+   int x   = s->x < start ? start : s->x;
+   int end = s->x + 8 > HD_SCREEN_WIDTH ? HD_SCREEN_WIDTH : s->x + 8;
+   int i;
+
+   if (s->key.tile_index < 0)
+      return;
+   s->key.palette_colors = hd_palette_key(s->palette_offset, 0xFF);
+   for (i = 1; i < 4; i++)
+      s->colors[i] = hd_read_palette_ram(s->palette_offset + i);
+   for (; x < end; x++)
+   {
+      int shift = x - s->x;
+      int bit   = s->hmirror ? shift : 7 - shift;
+      hd_sprite_ref *r;
+      if (l->ref_count[x] == HD_MAX_SPRITES_PIXEL)
+         continue;
+      r           = &l->refs[x][l->ref_count[x]++];
+      r->addition = 0;
+      r->line     = (uint8_t)line;
+      r->rec      = (uint8_t)n;
+      r->offset_x = (uint8_t)shift;
+      r->flags    = (uint8_t)(((s->ca0 >> bit) & 1) |
+            (((s->ca1 >> bit) & 1) << 1));
+   }
+}
+
 void HDNes_RecordLine(int line, const uint8_t *xbuf_line, int rendis)
 {
-   hd_ppu_pixel_info *row;
+   hd_line *l;
    uint32_t bg_pal_colors[4];
-   uint32_t spr_pal_colors[4];
-   uint8_t sprite_colors[HD_MAX_LINE_SPRITES][4];
-   uint8_t ppu1;
-   uint8_t backdrop;
-   int bg_enabled;
-   int spr_enabled;
-   int bg_left_clip;
-   int spr_left_clip;
-   int no_bg_tiles;
-   int x;
-   int p;
-   int n;
+   uint8_t ppu1 = PPU[1];
+   int i;
 
-   if (line < 0 || line >= HD_SCREEN_HEIGHT || !hd_screen.pixels)
+   if (line < 0 || line >= HD_SCREEN_HEIGHT || !hd_screen.lines)
       return;
 
-   ppu1 = PPU[1];
+   l = &hd_screen.lines[line];
    hd_screen.line_grayscale[line] = ppu1 & 0x01;
    hd_screen.line_emphasis[line] = (uint8_t)(ppu1 >> 5);
 
-   bg_enabled = (ppu1 & 0x08) != 0;
-   spr_enabled = (ppu1 & 0x10) != 0;
-   bg_left_clip = (ppu1 & 0x02) == 0;
-   spr_left_clip = (ppu1 & 0x04) == 0;
-   no_bg_tiles = !bg_enabled || (rendis & 2);
-   if (rendis & 1)
-      spr_enabled = 0;
+   /* ---- background ---- */
+   l->backdrop = PALRAM[0] & 0x3F;
+   memcpy(l->color, xbuf_line, HD_SCREEN_WIDTH);
+   memset(l->bg_replaced, 0, sizeof(l->bg_replaced));
+   if (!(ppu1 & 0x08) || (rendis & 2))
+      l->bg_start = HD_SCREEN_WIDTH;
+   else
+      l->bg_start = (ppu1 & 0x02) ? 0 : 8;
+   for (i = 0; i < 4; i++)
+      bg_pal_colors[i] = hd_palette_key((unsigned)i << 2, PALRAM[0]);
+   for (i = 0; i < HD_BG_FETCH_SLOTS; i++)
+      l->bg[i].key.palette_colors =
+            bg_pal_colors[l->bg[i].palette_offset >> 2];
 
-   backdrop = PALRAM[0] & 0x3F;
-
-   /* Palette colour words for the 4 background / 4 sprite palettes,
-    * resolved once per line. */
-   for (p = 0; p < 4; p++)
+   /* ---- sprites ---- */
+   memset(l->ref_count, 0, sizeof(l->ref_count));
+   if (hd_sprite_line != line)
    {
-      uint32_t base = (uint32_t)p << 2;
-      bg_pal_colors[p] = (uint32_t)PALRAM[base + 3] |
-            ((uint32_t)PALRAM[base + 2] << 8) |
-            ((uint32_t)PALRAM[base + 1] << 16);
-      spr_pal_colors[p] = (uint32_t)PALRAM[0x10 + base + 3] |
-            ((uint32_t)PALRAM[0x10 + base + 2] << 8) |
-            ((uint32_t)PALRAM[0x10 + base + 1] << 16);
-      if (hd.version >= 100)
-      {
-         bg_pal_colors[p] |= (uint32_t)PALRAM[0] << 24;
-         spr_pal_colors[p] |= 0xFF000000u;
-      }
+      /* Rendering was off when this line's would have been fetched. */
+      const hd_line *from = &hd_screen.lines[hd_sprite_line];
+      l->sprite_count     = from->sprite_count;
+      memcpy(l->sprites, from->sprites,
+            from->sprite_count * sizeof(l->sprites[0]));
+      hd_sprite_line      = line;
    }
+   if ((ppu1 & 0x10) && !(rendis & 1))
+      for (i = 0; i < l->sprite_count; i++)
+         hd_reference_sprite(l, line, i, (ppu1 & 0x04) ? 0 : 8);
 
-   /* Per-sprite colour table: sprite_colors[n][ci] */
-   if (spr_enabled)
-   {
-      for (n = 0; n < hd_sprite_max; n++)
-      {
-         uint32_t po = 0x10 + (uint32_t)((hd_sprites[n].atr & 3) << 2);
-         sprite_colors[n][0] = hd_read_palette_ram(0);
-         sprite_colors[n][1] = hd_read_palette_ram(po + 1);
-         sprite_colors[n][2] = hd_read_palette_ram(po + 2);
-         sprite_colors[n][3] = hd_read_palette_ram(po + 3);
-      }
-   }
-
-   row = &hd_screen.pixels[line << 8];
-
-   for (x = 0; x < HD_SCREEN_WIDTH; x++)
-   {
-      hd_ppu_pixel_info *px = &row[x];
-      uint8_t xbuf = xbuf_line[x];
-
-      /* ---- background tile ---- */
-      if (no_bg_tiles || (bg_left_clip && x < 8))
-         px->tile.tile_index = HD_NO_TILE;
-      else
-      {
-         int group = x >> 3;
-         uint8_t xoff = hd_bg_group_x[group];
-         int slot = (x + xoff) >> 3;
-         hd_bg_fetch *f = (slot < HD_BG_FETCH_SLOTS)
-               ? &hd_bg_slots[slot] : NULL;
-
-         if (!f || !f->valid ||
-               (!hd.is_chr_ram_game && f->abs_index < 0))
-            px->tile.tile_index = HD_NO_TILE;
-         else
-         {
-            px->tile.tile_index = f->abs_index;
-            px->tile.is_chr_ram = hd.is_chr_ram_game;
-            if (hd.is_chr_ram_game)
-               memcpy(px->tile.tile_data, f->data, 16);
-            px->tile.palette_colors = bg_pal_colors[f->pal];
-            px->tile.offset_y = f->fine_y;
-            px->tile.offset_x = (uint8_t)((x + xoff) & 7);
-            px->tile.hmirror = 0;
-            px->tile.vmirror = 0;
-            px->tile.bg_priority = 0;
-            px->tile.palette_offset = (uint8_t)(f->pal << 2);
-         }
-      }
-
-      px->tile.ppu_bg_color = backdrop;
-      px->tile.bg_color_index = (uint8_t)((xbuf & 0x40) ? 0 : 1);
-      px->tile.bg_color = (uint8_t)(xbuf & 0x3F);
-
-      /* ---- sprites ---- */
-      px->sprite_count = 0;
-      if (spr_enabled && !(spr_left_clip && x < 8))
-      {
-         int j = 0;
-         for (n = 0; n < hd_sprite_max && j < HD_MAX_SPRITES_PIXEL; n++)
-         {
-            hd_sprite_rec *s = &hd_sprites[n];
-            int shift = x - (int)s->x;
-            hd_ppu_tile_info *sp;
-            uint8_t ci;
-            if (!s->valid || shift < 0 || shift >= 8)
-               continue;
-
-            sp = &px->sprite[j];
-            sp->tile_index = s->abs_index;
-            sp->is_chr_ram = hd.is_chr_ram_game;
-            if (hd.is_chr_ram_game)
-               memcpy(sp->tile_data, s->data, 16);
-            else if (s->abs_index < 0)
-               continue;
-            sp->palette_colors = spr_pal_colors[s->atr & 3];
-            sp->offset_x = (uint8_t)shift;
-            sp->offset_y = s->row;
-            sp->hmirror = (s->atr & HD_ATR_HFLIP) ? 1 : 0;
-            sp->vmirror = (s->atr & HD_ATR_VFLIP) ? 1 : 0;
-            sp->bg_priority = (s->atr & HD_ATR_SPBACK) ? 1 : 0;
-            sp->palette_offset =
-                  (uint8_t)(0x10 + ((s->atr & 3) << 2));
-
-            if (s->atr & HD_ATR_HFLIP)
-               ci = (uint8_t)((((s->ca0 >> shift) & 1)) |
-                     (((s->ca1 >> shift) & 1) << 1));
-            else
-               ci = (uint8_t)((((s->ca0 >> (7 - shift)) & 1)) |
-                     (((s->ca1 >> (7 - shift)) & 1) << 1));
-            sp->sprite_color_index = ci;
-            sp->sprite_color = sprite_colors[n][ci];
-            sp->ppu_bg_color = backdrop;
-            sp->bg_color_index = px->tile.bg_color_index;
-            j++;
-         }
-         px->sprite_count = (uint8_t)j;
-      }
-   }
+   hd_cur = &hd_screen.lines[HD_SCREEN_HEIGHT];
 }
 
 /* ---- watched memory --------------------------------------------------- */

@@ -1327,6 +1327,11 @@ static void hd_process_addition(char **tok, int ntok)
       return;
    }
 
+   if (hd.addition_count == 0xFFFF)
+   {
+      hd_parse_error("Too many additions (max 65535)");
+      return;
+   }
    na = (hd_addition*)realloc(hd.additions,
          (hd.addition_count + 1) * sizeof(hd_addition));
    if (!na)
@@ -1935,8 +1940,6 @@ void HDNes_Unload(void)
    hd_map_free(&hd.tile_map);
    hd_map_free(&hd.default_map);
 
-   if (hd_screen.pixels)
-      free(hd_screen.pixels);
 
    memset(&hd, 0, sizeof(hd));
    memset(&hd_screen, 0, sizeof(hd_screen));

@@ -11,6 +11,9 @@
  *   limit      disableSpriteLimit draws all sprites of a line, though
  *              the core option says to keep the limit
  *   reset      after a reset the pack shows what the PPU does: nothing
+ *   column     a background tile is replaced in all of the picture, on
+ *              every line of every frame
+ *   nobg       with CHR RAM, a background that is switched off is gone
  *   order      of two tiles for the same key the first one is drawn
  *   fallback   automaticFallbackTiles draws a tile the pack defines for
  *              one that looks the same, and <fallback> goes before it
@@ -133,6 +136,9 @@ static void store(unsigned v, unsigned addr)
    op(b, 5);
 }
 
+/* CHR RAM, all zero, and the background off from frame 32 on. */
+static int chr_ram;
+
 /* `count` solid sprites side by side with their tops at `y`, moving right
  * a pixel a frame. The code is in every 8 KiB bank,
  * so it runs whichever bank the board has at $C000. */
@@ -149,6 +155,11 @@ static int write_rom(int mapper, unsigned y, unsigned count)
       0xEE, 0x03, 0x02,              /* inc $0203                */
       0xA9, 0x00, 0x8D, 0x03, 0x20,  /* lda #0  sta $2003        */
       0xA9, 0x02, 0x8D, 0x14, 0x40,  /* lda #2  sta $4014        */
+      0x40 };                        /* rti                      */
+   static const unsigned char nmi_off[] = {
+      0xA5, 0x10, 0x29, 0x20,        /* lda $10  and #$20        */
+      0xF0, 0x05,                    /* beq +5                   */
+      0xA9, 0x10, 0x8D, 0x01, 0x20,  /* lda #$10  sta $2001      */
       0x40 };                        /* rti                      */
    static unsigned char chr[0x2000];
    unsigned char hdr[16];
@@ -181,7 +192,9 @@ static int write_rom(int mapper, unsigned y, unsigned count)
    prg[at + 2]   = (unsigned char)(idle >> 8);
    at           += 3;
    nmi_at        = 0xC000 + at;
-   op(nmi, sizeof(nmi));
+   op(nmi, sizeof(nmi) - (chr_ram ? 1 : 0));
+   if (chr_ram)
+      op(nmi_off, sizeof(nmi_off));
    for (i = 1; i < 4; i++)
       memcpy(prg + i * 0x2000, prg, 0x400);
    prg[0x7FFA] = (unsigned char)nmi_at;
@@ -196,7 +209,7 @@ static int write_rom(int mapper, unsigned y, unsigned count)
    memset(hdr, 0, sizeof(hdr));
    memcpy(hdr, "NES\x1A", 4);
    hdr[4] = 2;
-   hdr[5] = 1;
+   hdr[5] = (unsigned char)(chr_ram ? 0 : 1);
    hdr[6] = (unsigned char)((mapper & 15) << 4);
    hdr[7] = (unsigned char)(mapper & 0xF0);
 
@@ -205,7 +218,8 @@ static int write_rom(int mapper, unsigned y, unsigned count)
       return 0;
    fwrite(hdr, 1, sizeof(hdr), f);
    fwrite(prg, 1, sizeof(prg), f);
-   fwrite(chr, 1, sizeof(chr), f);
+   if (!chr_ram)
+      fwrite(chr, 1, sizeof(chr), f);
    return fclose(f) == 0;
 }
 
@@ -550,6 +564,47 @@ static int test_packs(const char *name, const pack_case *list, int count)
    return bad;
 }
 
+static int test_column(void)
+{
+   int i, bad = 0;
+   if (!write_rom(0, 100, 1) || !write_pack("<img>a.dds\n"
+            "<tile>0,0,00000000,0,0,1,Y\n") || !start_game())
+      return 1;
+   run_frames(4);
+   for (i = 0; i < FRAMES; i++)
+   {
+      c.run();
+      if (count_image(-1) != 256 * 240 - 64)     /* all but the sprite */
+         bad++;
+   }
+   if (bad)
+      printf("FAIL: column: tiles missing in %d of %d frames\n", bad, FRAMES);
+   stop_game();
+   return bad != 0;
+}
+
+static int test_nobg(void)
+{
+   unsigned on, off;
+   int ok;
+   chr_ram = 1;
+   ok = write_rom(0, 100, 1) && write_pack("<img>a.dds\n"
+         "<tile>0,00000000000000000000000000000000,00000000,0,0,1,Y\n")
+      && start_game();
+   chr_ram = 0;
+   if (!ok)
+      return 1;
+   run_frames(20);
+   on = count_image(-1);
+   run_frames(30);
+   off = count_image(-1);
+   stop_game();
+   if (on == 256 * 240 && off == 64)             /* the sprite stays */
+      return 0;
+   printf("FAIL: nobg: %u pixels with the background, %u without\n", on, off);
+   return 1;
+}
+
 static int test_order(void)
 {
    /* The tile at 9999,9999 is not on the image and draws nothing. */
@@ -677,6 +732,8 @@ int main(int argc, char **argv)
    fail += test_line0();
    fail += test_limit();
    fail += test_reset();
+   fail += test_column();
+   fail += test_nobg();
    fail += test_order();
    fail += test_fallback();
    fail += test_names();

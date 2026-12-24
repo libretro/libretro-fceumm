@@ -760,6 +760,10 @@ static void DoLine(void)
 		GameHBIRQHook2();
 	scanline++;
 	if (scanline < 240) {
+#ifdef HAVE_HDPACK
+		if (hdnes_active)
+			HDNes_LineFetchStart(scanline);
+#endif
 		ResetRL(XBuf + (scanline << 8));
 	}
 	X6502_Run(16);
@@ -852,7 +856,7 @@ static void FetchSpriteData(void) {
 
 #ifdef HAVE_HDPACK
 	if (hdnes_active)
-		HDNes_SpriteFetchStart();
+		HDNes_SpriteFetchStart(scanline + 1);
 #endif
 
 	if (!PPU_hook)
@@ -1314,8 +1318,10 @@ int FCEUPPU_Loop(int skip) {
 			spork = numsprites = 0;
 #ifdef HAVE_HDPACK
 			/* Those fetched for line 240 are not line 0's either. */
-			if (hdnes_active)
-				HDNes_SpriteFetchStart();
+			if (hdnes_active) {
+				HDNes_SpriteFetchStart(0);
+				HDNes_LineFetchStart(0);
+			}
 #endif
 			ResetRL(XBuf);
 

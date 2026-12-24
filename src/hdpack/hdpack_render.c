@@ -84,6 +84,16 @@ typedef struct hd_live_tile
 static hd_live_tile *hd_live_tiles;
 static uint32_t hd_live_frame;
 
+/* What a tile looks like from one pixel, lent by its line's records. */
+typedef struct hd_tile_view
+{
+   const hd_tile_rec *rec;
+   const hd_tile_key *key;
+   int32_t tile_index;           /* the key's, or its fallback tile */
+   uint8_t offset_x;
+   uint8_t replaced;             /* a fallback tile was found for it */
+} hd_tile_view;
+
 /* ---- additional-sprite match cache ------------------------------------- */
 
 typedef struct hd_add_node
@@ -266,38 +276,92 @@ void HDNes_SetPaletteColor(unsigned index, uint8_t r, uint8_t g, uint8_t b)
 
 /* ---- condition evaluation ------------------------------------------------ */
 
+/* The background tile of a pixel; 0 when there is none. */
+static INLINE int hd_view_background(const hd_line *l, unsigned x,
+      hd_tile_view *v)
+{
+   unsigned pos;
+   if (x < l->bg_start)
+      return 0;
+   pos    = x + l->group_x[x >> 3];
+   v->rec = &l->bg[pos >> 3];
+   if (v->rec->key.tile_index == HD_NO_TILE)
+      return 0;
+   v->key        = &v->rec->key;
+   v->tile_index = v->key->tile_index;
+   if ((l->bg_replaced[x >> 3] >> (x & 7)) & 1)
+      v->tile_index = HD_FALLBACK_TILE(v->tile_index);
+   v->offset_x   = (uint8_t)(pos & 7);
+   v->replaced   = 0;
+   return 1;
+}
+
+static INLINE void hd_view_sprite(const hd_sprite_ref *r, hd_tile_view *v)
+{
+   const hd_line *l = &hd_screen.lines[r->line];
+   v->rec        = (r->rec & HD_REF_BG) ?
+         &l->bg[r->rec & ~HD_REF_BG] : &l->sprites[r->rec];
+   v->key        = r->addition ?
+         &hd.additions[r->addition - 1].additional : &v->rec->key;
+   v->tile_index = v->key->tile_index;
+   if (r->flags & HD_REF_REPLACED)
+      v->tile_index = HD_FALLBACK_TILE(v->tile_index);
+   v->offset_x   = r->offset_x;
+   v->replaced   = 0;
+}
+
 static int hd_cond_check(uint16_t idx, int x, int y,
-      const hd_ppu_tile_info *tile);
+      const hd_tile_view *tile);
 
 static int hd_tile_matches_cond(const hd_condition *c,
-      const hd_ppu_tile_info *target)
+      const hd_tile_view *target)
 {
+   const hd_tile_key *key = target->key;
+   if (key->palette_colors != c->palette_colors && !c->ignore_palette)
+      return 0;
    if (c->tile_index >= 0)
-   {
-      if (target->palette_colors != c->palette_colors && !c->ignore_palette)
-         return 0;
       return target->tile_index == c->tile_index ||
             HD_FALLBACK_TILE(target->tile_index) == c->tile_index;
+   return memcmp(key->tile_data, c->tile_data, 16) == 0;
+}
+
+/* Whether the background tile, or a sprite, of a pixel is the one a
+ * condition asks for. */
+static int hd_background_matches_cond(const hd_condition *c, int pixel)
+{
+   hd_tile_view v;
+   return hd_view_background(&hd_screen.lines[pixel >> 8],
+            (unsigned)pixel & 0xFF, &v) && hd_tile_matches_cond(c, &v);
+}
+
+static int hd_sprite_matches_cond(const hd_condition *c, int pixel)
+{
+   const hd_line *l = &hd_screen.lines[pixel >> 8];
+   int x = pixel & 0xFF;
+   int i;
+   for (i = 0; i < l->ref_count[x]; i++)
+   {
+      hd_tile_view v;
+      hd_view_sprite(&l->refs[x][i], &v);
+      if (hd_tile_matches_cond(c, &v))
+         return 1;
    }
-   if (c->ignore_palette)
-      return memcmp(target->tile_data, c->tile_data, 16) == 0;
-   return target->palette_colors == c->palette_colors &&
-         memcmp(target->tile_data, c->tile_data, 16) == 0;
+   return 0;
 }
 
 static int hd_cond_check_internal(const hd_condition *c, int x, int y,
-      const hd_ppu_tile_info *tile)
+      const hd_tile_view *tile)
 {
    switch (c->type)
    {
       case HD_COND_HMIRROR:
-         return tile && tile->hmirror;
+         return tile && tile->rec->hmirror;
       case HD_COND_VMIRROR:
-         return tile && tile->vmirror;
+         return tile && tile->rec->vmirror;
       case HD_COND_BGPRIORITY:
-         return tile && tile->bg_priority;
+         return tile && tile->rec->bg_priority;
       case HD_COND_SPRITE_PALETTE:
-         return tile && tile->palette_offset ==
+         return tile && tile->rec->palette_offset ==
                (uint8_t)(0x10 + (c->operand_a << 2));
 
       case HD_COND_FRAME_RANGE:
@@ -344,14 +408,14 @@ static int hd_cond_check_internal(const hd_condition *c, int x, int y,
                val = (uint32_t)y;
                break;
             case HD_COND_ORIGIN_POS_CHECK_X:
-               val = tile->hmirror
+               val = tile->rec->hmirror
                      ? (uint32_t)(x - (7 - tile->offset_x))
                      : (uint32_t)(x - tile->offset_x);
                break;
             case HD_COND_ORIGIN_POS_CHECK_Y:
-               val = tile->vmirror
-                     ? (uint32_t)(y - (7 - tile->offset_y))
-                     : (uint32_t)(y - tile->offset_y);
+               val = tile->rec->vmirror
+                     ? (uint32_t)(y - (7 - tile->rec->offset_y))
+                     : (uint32_t)(y - tile->rec->offset_y);
                break;
             case HD_COND_POS_CHECK_X:
             default:
@@ -374,8 +438,7 @@ static int hd_cond_check_internal(const hd_condition *c, int x, int y,
       {
          if (c->pixel_offset < 0)
             return 0;
-         return hd_tile_matches_cond(c,
-               &hd_screen.pixels[c->pixel_offset].tile);
+         return hd_background_matches_cond(c, c->pixel_offset);
       }
 
       case HD_COND_TILE_NEARBY:
@@ -383,49 +446,30 @@ static int hd_cond_check_internal(const hd_condition *c, int x, int y,
          int pixel_index = c->pixel_offset + (y * 256) + x;
          if (pixel_index < 0 || pixel_index >= HD_PIXEL_COUNT)
             return 0;
-         return hd_tile_matches_cond(c,
-               &hd_screen.pixels[pixel_index].tile);
+         return hd_background_matches_cond(c, pixel_index);
       }
 
       case HD_COND_SPRITE_AT_POS:
-      {
-         const hd_ppu_pixel_info *px;
-         int i;
          if (c->pixel_offset < 0)
             return 0;
-         px = &hd_screen.pixels[c->pixel_offset];
-         for (i = 0; i < px->sprite_count; i++)
-         {
-            if (hd_tile_matches_cond(c, &px->sprite[i]))
-               return 1;
-         }
-         return 0;
-      }
+         return hd_sprite_matches_cond(c, c->pixel_offset);
 
       case HD_COND_SPRITE_NEARBY:
       {
-         int x_sign = (tile && tile->hmirror) ? -1 : 1;
-         int y_sign = (tile && tile->vmirror) ? -1 : 1;
+         int x_sign = (tile && tile->rec->hmirror) ? -1 : 1;
+         int y_sign = (tile && tile->rec->vmirror) ? -1 : 1;
          int pixel_index = ((y + c->tile_y * y_sign) * 256) + x +
                (c->tile_x * x_sign);
-         const hd_ppu_pixel_info *px;
-         int i;
          if (pixel_index < 0 || pixel_index >= HD_PIXEL_COUNT)
             return 0;
-         px = &hd_screen.pixels[pixel_index];
-         for (i = 0; i < px->sprite_count; i++)
-         {
-            if (hd_tile_matches_cond(c, &px->sprite[i]))
-               return 1;
-         }
-         return 0;
+         return hd_sprite_matches_cond(c, pixel_index);
       }
    }
    return 0;
 }
 
 static int hd_cond_check(uint16_t idx, int x, int y,
-      const hd_ppu_tile_info *tile)
+      const hd_tile_view *tile)
 {
    const hd_condition *c;
    int result = hd_cond_results[idx];
@@ -442,7 +486,7 @@ static int hd_cond_check(uint16_t idx, int x, int y,
 
 /* Whether conditions `from` up to `to` of a tile all hold. */
 static INLINE int hd_tile_matches_conditions(const hd_pack_tile *t,
-      uint16_t from, uint16_t to, int x, int y, const hd_ppu_tile_info *tile)
+      uint16_t from, uint16_t to, int x, int y, const hd_tile_view *tile)
 {
    uint16_t i;
    for (i = from; i < to; i++)
@@ -666,15 +710,16 @@ static INLINE void hd_draw_color(uint32_t color, uint32_t *out,
 
 /* ---- HD tile draw --------------------------------------------------------- */
 
-static void hd_draw_tile(const hd_ppu_tile_info *tile_info,
-      hd_pack_tile *hd_tile, uint32_t *out, uint32_t screen_width,
+static void hd_draw_tile(const hd_tile_view *view,
+      const hd_pack_tile *hd_tile, uint32_t *out, uint32_t screen_width,
       uint32_t scale)
 {
    const uint32_t *bitmap = hd_tile->hd_data;
+   const hd_tile_rec *rec = view->rec;
    uint32_t tile_width = 8 * scale;
-   uint8_t tile_offset_x = tile_info->hmirror
-         ? (uint8_t)(7 - tile_info->offset_x) : tile_info->offset_x;
-   int32_t bitmap_offset = (int32_t)((tile_info->offset_y * scale) *
+   uint8_t tile_offset_x = rec->hmirror
+         ? (uint8_t)(7 - view->offset_x) : view->offset_x;
+   int32_t bitmap_offset = (int32_t)((rec->offset_y * scale) *
          tile_width + tile_offset_x * scale);
    int32_t small_inc = 1;
    int32_t large_inc = (int32_t)(tile_width - scale);
@@ -685,16 +730,16 @@ static void hd_draw_tile(const hd_ppu_tile_info *tile_info,
    if (hd_tile->width != tile_width)
       return;
 
-   if (tile_info->hmirror)
+   if (rec->hmirror)
    {
       bitmap_offset += (int32_t)scale - 1;
       small_inc = -1;
       large_inc = (int32_t)(tile_width + scale);
    }
-   if (tile_info->vmirror)
+   if (rec->vmirror)
    {
       bitmap_offset += (int32_t)(tile_width * (scale - 1));
-      large_inc = (tile_info->hmirror ? (int32_t)scale : -(int32_t)scale)
+      large_inc = (rec->hmirror ? (int32_t)scale : -(int32_t)scale)
             - (int32_t)tile_width;
    }
 
@@ -940,7 +985,7 @@ static INLINE int hd_draw_background_layer(uint8_t cfg_index, uint32_t x,
 
 /* Fill in hd_live_tiles for the chain from `first` on. */
 static uint32_t hd_find_live_tile(int32_t first, int is_default, int x,
-      int y, const hd_ppu_tile_info *tile, hd_live_tile *live)
+      int y, const hd_tile_view *tile, hd_live_tile *live)
 {
    uint32_t next = 0;
    do
@@ -962,7 +1007,7 @@ static uint32_t hd_find_live_tile(int32_t first, int is_default, int x,
 /* The first tile that matches in the chain from `first` on, which has
  * conditions. */
 static hd_pack_tile *hd_match_chain(int32_t first, int is_default, int x,
-      int y, const hd_ppu_tile_info *tile, int *disable_cache)
+      int y, const hd_tile_view *tile, int *disable_cache)
 {
    hd_live_tile *lives = hd_live_tiles + (is_default ? hd.tile_count : 0);
 
@@ -988,50 +1033,62 @@ static hd_pack_tile *hd_match_chain(int32_t first, int is_default, int x,
 }
 
 static hd_pack_tile *hd_get_matching_tile(uint32_t x, uint32_t y,
-      hd_ppu_tile_info *tile, int *disable_cache)
+      hd_tile_view *tile, int *disable_cache)
 {
    hd_tile_key key;
    int32_t first;
+   int32_t fallback;
 
-   memcpy(&key, tile, sizeof(hd_tile_key));
-   first = hd_map_find(&hd.tile_map, &key);
-
-   if (first < 0)
+   if (tile->tile_index == tile->key->tile_index)
    {
-      int32_t fallback = HD_FALLBACK_TILE(tile->tile_index);
-      if (fallback >= 0)
-      {
-         int32_t org = key.tile_index;
-         key.tile_index = fallback;
-         first = hd_map_find(&hd.tile_map, &key);
-         if (first < 0)
-         {
-            hd_tile_key dk = key;
-            dk.palette_colors = 0xFFFFFFFFu;
-            first = hd_map_find(&hd.default_map, &dk);
-            if (first >= 0)
-            {
-               tile->tile_index = fallback;
-               goto walk_default;
-            }
-            key.tile_index = org;
-         }
-         else
-            tile->tile_index = fallback;
-      }
+      first = hd_map_find(&hd.tile_map, tile->key);
+      if (first >= 0)
+         goto walk;
+      key = *tile->key;
+   }
+   else
+   {
+      key            = *tile->key;
+      key.tile_index = tile->tile_index;
+      first          = hd_map_find(&hd.tile_map, &key);
+      if (first >= 0)
+         goto walk;
+   }
 
+   fallback = HD_FALLBACK_TILE(key.tile_index);
+   if (fallback >= 0)
+   {
+      int32_t org    = key.tile_index;
+      key.tile_index = fallback;
+      first          = hd_map_find(&hd.tile_map, &key);
       if (first < 0)
       {
          hd_tile_key dk = key;
          dk.palette_colors = 0xFFFFFFFFu;
          first = hd_map_find(&hd.default_map, &dk);
          if (first >= 0)
+         {
+            tile->tile_index = fallback;
+            tile->replaced   = 1;
             goto walk_default;
+         }
+         key.tile_index = org;
+      }
+      else
+      {
+         tile->tile_index = fallback;
+         tile->replaced   = 1;
+         goto walk;
       }
    }
 
-   if (first < 0)
-      return NULL;
+   key.palette_colors = 0xFFFFFFFFu;
+   first = hd_map_find(&hd.default_map, &key);
+   if (first >= 0)
+      goto walk_default;
+   return NULL;
+
+walk:
    if (!hd.tiles[first].cond_count)
       return &hd.tiles[first];
    return hd_match_chain(first, 0, (int)x, (int)y, tile, disable_cache);
@@ -1043,7 +1100,7 @@ walk_default:
 }
 
 static hd_pack_tile *hd_get_cached_matching_tile(uint32_t x, uint32_t y,
-      hd_ppu_tile_info *tile)
+      hd_tile_view *tile)
 {
    hd_pack_tile *result;
    int disable_cache = 0;
@@ -1065,23 +1122,20 @@ static hd_pack_tile *hd_get_cached_matching_tile(uint32_t x, uint32_t y,
 
 /* ---- additional sprites ------------------------------------------------------ */
 
-static int32_t hd_add_cache_lookup(const hd_ppu_tile_info *tile,
-      int *found)
+static int32_t hd_add_cache_lookup(const hd_tile_key *key, int *found)
 {
-   hd_tile_key key;
    uint32_t mask, idx;
    *found = 0;
    if (!hd_add_map)
       return -1;
-   memcpy(&key, tile, sizeof(hd_tile_key));
    mask = hd_add_map_cap - 1;
-   idx = hd_tile_key_hash(&key) & mask;
+   idx = hd_tile_key_hash(key) & mask;
    for (;;)
    {
       hd_add_entry *e = &hd_add_map[idx];
       if (e->gen != hd_add_gen)
          return -1;
-      if (hd_tile_key_equal(&e->key, &key))
+      if (hd_tile_key_equal(&e->key, key))
       {
          *found = 1;
          return e->first;
@@ -1090,10 +1144,9 @@ static int32_t hd_add_cache_lookup(const hd_ppu_tile_info *tile,
    }
 }
 
-static int32_t hd_add_cache_build(const hd_ppu_tile_info *tile,
+static int32_t hd_add_cache_build(const hd_tile_key *key,
       int check_fallback)
 {
-   hd_tile_key key;
    hd_tile_key def_key;
    int32_t first = -1;
    int32_t last = -1;
@@ -1109,8 +1162,7 @@ static int32_t hd_add_cache_build(const hd_ppu_tile_info *tile,
       hd_add_cache_reset();
    }
 
-   memcpy(&key, tile, sizeof(hd_tile_key));
-   def_key = key;
+   def_key = *key;
    def_key.palette_colors = 0xFFFFFFFFu;
 
 restart:
@@ -1118,7 +1170,7 @@ restart:
    {
       const hd_addition *a = &hd.additions[i];
       int match = 0;
-      if (!a->ignore_palette && hd_tile_key_equal(&key, &a->original))
+      if (!a->ignore_palette && hd_tile_key_equal(key, &a->original))
          match = 1;
       else if (a->ignore_palette)
       {
@@ -1130,9 +1182,9 @@ restart:
       if (!match && check_fallback)
       {
          if (a->ignore_palette ||
-               key.palette_colors == a->original.palette_colors)
+               key->palette_colors == a->original.palette_colors)
          {
-            if (HD_FALLBACK_TILE(key.tile_index) ==
+            if (HD_FALLBACK_TILE(key->tile_index) ==
                   a->original.tile_index)
                match = 1;
          }
@@ -1161,59 +1213,71 @@ restart:
    }
 
    mask = hd_add_map_cap - 1;
-   idx = hd_tile_key_hash(&key) & mask;
+   idx = hd_tile_key_hash(key) & mask;
    while (hd_add_map[idx].gen == hd_add_gen)
       idx = (idx + 1) & mask;
    hd_add_map[idx].gen = hd_add_gen;
-   hd_add_map[idx].key = key;
+   hd_add_map[idx].key = *key;
    hd_add_map[idx].first = first;
    hd_add_map_count++;
 
    return first;
 }
 
-static void hd_insert_additional_sprite(int32_t source_x, int32_t source_y,
-      const hd_ppu_tile_info *sprite, const hd_addition *a)
+/* Reference the additional tiles of a tile seen at a pixel. `ref` is how
+ * a pixel refers to that tile. Returns whether it has any. */
+static int hd_reference_additional_tiles(int32_t x, int32_t y,
+      const hd_sprite_ref *ref, int check_fallback)
 {
-   int32_t target_x = source_x +
-         (sprite->hmirror ? -a->offset_x : a->offset_x);
-   int32_t target_y = source_y +
-         (sprite->vmirror ? -a->offset_y : a->offset_y);
-
-   if (target_x >= 0 && target_x < HD_SCREEN_WIDTH &&
-         target_y >= 0 && target_y < HD_SCREEN_HEIGHT)
-   {
-      hd_ppu_pixel_info *px =
-            &hd_screen.pixels[(target_y << 8) | target_x];
-      if (px->sprite_count < HD_MAX_SPRITES_PIXEL)
-      {
-         hd_ppu_tile_info *ns = &px->sprite[px->sprite_count];
-         memcpy(ns, sprite, sizeof(hd_ppu_tile_info));
-         ns->sprite_color_index = 0;
-         ns->tile_index = a->additional.tile_index;
-         ns->palette_colors = a->additional.palette_colors;
-         memcpy(ns->tile_data, a->additional.tile_data, 16);
-         px->sprite_count++;
-      }
-   }
-}
-
-static int hd_draw_additional_tiles(int32_t x, int32_t y,
-      const hd_ppu_tile_info *tile, int check_fallback)
-{
+   hd_tile_view v;
    int found = 0;
-   int32_t node = hd_add_cache_lookup(tile, &found);
    int any = 0;
+   int32_t node;
+
+   hd_view_sprite(ref, &v);
+   node = hd_add_cache_lookup(v.key, &found);
    if (!found)
-      node = hd_add_cache_build(tile, check_fallback);
+      node = hd_add_cache_build(v.key, check_fallback);
    while (node >= 0)
    {
-      hd_insert_additional_sprite(x, y, tile,
-            &hd.additions[hd_add_nodes[node].addition_idx]);
-      any = 1;
+      uint16_t idx         = hd_add_nodes[node].addition_idx;
+      const hd_addition *a = &hd.additions[idx];
+      int32_t tx = x + (v.rec->hmirror ? -a->offset_x : a->offset_x);
+      int32_t ty = y + (v.rec->vmirror ? -a->offset_y : a->offset_y);
+      if (tx >= 0 && tx < HD_SCREEN_WIDTH && ty >= 0 && ty < HD_SCREEN_HEIGHT)
+      {
+         hd_line *l = &hd_screen.lines[ty];
+         if (l->ref_count[tx] < HD_MAX_SPRITES_PIXEL)
+         {
+            hd_sprite_ref *r = &l->refs[tx][l->ref_count[tx]++];
+            r->addition      = (uint16_t)(idx + 1);
+            r->line          = ref->line;
+            r->rec           = ref->rec;
+            r->offset_x      = ref->offset_x;
+            r->flags         = 0;
+         }
+      }
+      any  = 1;
       node = hd_add_nodes[node].next;
    }
    return any;
+}
+
+/* The same for the background tile of a pixel. */
+static int hd_reference_background_additions(int32_t x, int32_t y,
+      int check_fallback)
+{
+   const hd_line *l = &hd_screen.lines[y];
+   hd_tile_view v;
+   hd_sprite_ref ref;
+   if (!hd_view_background(l, (unsigned)x, &v))
+      return 0;
+   ref.addition = 0;
+   ref.line     = (uint8_t)y;
+   ref.rec      = (uint8_t)(HD_REF_BG | (v.rec - l->bg));
+   ref.offset_x = v.offset_x;
+   ref.flags    = 0;
+   return hd_reference_additional_tiles(x, y, &ref, check_fallback);
 }
 
 static void hd_process_additional_sprites(void)
@@ -1249,25 +1313,25 @@ static void hd_process_additional_sprites(void)
          process_bg_next_row = 0;
          for (x = 0; x < HD_SCREEN_WIDTH; x++)
          {
-            hd_ppu_pixel_info *px = &hd_screen.pixels[(y << 8) | x];
+            const hd_line *l = &hd_screen.lines[y];
             int i;
-            int count = px->sprite_count;
+            int count = l->ref_count[x];
             for (i = 0; i < count; i++)
-               hd_draw_additional_tiles(x, y, &px->sprite[i],
+               hd_reference_additional_tiles(x, y, &l->refs[x][i],
                      check_fallback);
-            process_bg_next_row |= hd_draw_additional_tiles(x, y,
-                  &px->tile, check_fallback);
+            process_bg_next_row |= hd_reference_background_additions(x,
+                  y, check_fallback);
          }
       }
       else
       {
          for (x = 0; x < HD_SCREEN_WIDTH; x++)
          {
-            hd_ppu_pixel_info *px = &hd_screen.pixels[(y << 8) | x];
+            const hd_line *l = &hd_screen.lines[y];
             int i;
-            int count = px->sprite_count;
+            int count = l->ref_count[x];
             for (i = 0; i < count; i++)
-               hd_draw_additional_tiles(x, y, &px->sprite[i],
+               hd_reference_additional_tiles(x, y, &l->refs[x][i],
                      check_fallback);
          }
       }
@@ -1369,27 +1433,55 @@ static void hd_blit_bg_group(int group, uint32_t *line_out,
  * unchanged, so per-pixel output is bit-for-bit identical; only the
  * loop nesting changes. line_out points at the first (x==0) output
  * pixel of scanline y. */
+/* Draw the sprites of a pixel that are before (or behind) the background,
+ * from the last to the first, down to but not including `low`. Returns
+ * the first one that is not transparent, or 999. */
+static int hd_draw_sprites(uint32_t x, uint32_t y, hd_line *l, int behind,
+      int low, uint32_t *out, uint32_t screen_width, uint32_t scale)
+{
+   int first = 999;
+   int k;
+   for (k = l->ref_count[x] - 1; k >= 0; k--)
+   {
+      hd_sprite_ref *r = &l->refs[x][k];
+      const hd_pack_tile *hd_sprite;
+      hd_tile_view v;
+      int color = r->flags & HD_REF_COLOR;
+
+      hd_view_sprite(r, &v);
+      if (v.rec->bg_priority != behind || k >= low)
+         continue;
+      if (color)
+         first = k;
+      hd_sprite = hd_get_matching_tile(x, y, &v, NULL);
+      if (v.replaced)
+         r->flags |= HD_REF_REPLACED;
+      if (hd_sprite)
+         hd_draw_tile(&v, hd_sprite, out, screen_width, scale);
+      else if (color)
+         hd_draw_color(hd_palette[v.rec->colors[color]], out,
+               screen_width, scale);
+   }
+   return first;
+}
+
 static void hd_compose_line(uint32_t y, uint32_t *line_out,
       uint32_t screen_width)
 {
    uint32_t scale = hd.scale;
+   hd_line *l = &hd_screen.lines[y];
+   uint32_t backdrop = hd_palette[l->backdrop];
    int render_original =
          (hd.option_flags & HD_OPT_NO_ORIGINAL_TILES) == 0;
    uint32_t x;
-   int k;
 
-   /* Step 1: backdrop fill, per pixel (ppu_bg_color varies per pixel).
-    * Also clears the per-line has_background coverage and initialises
-    * the behind-sprite record. */
+   /* Step 1: backdrop fill. Also clears the per-line has_background
+    * coverage and initialises the behind-sprite record. */
+   for (x = 0; x < screen_width * scale; x++)
+      line_out[x] = backdrop;
+   memset(hd_line_has_bg, 0, sizeof(hd_line_has_bg));
    for (x = 0; x < HD_SCREEN_WIDTH; x++)
-   {
-      hd_ppu_pixel_info *px = &hd_screen.pixels[(y << 8) | x];
-      uint32_t *out = line_out + (size_t)x * scale;
-      hd_draw_color(hd_palette[px->tile.ppu_bg_color], out,
-            screen_width, scale);
-      hd_line_has_bg[x] = 0;
       hd_line_low_bg_spr[x] = 999;
-   }
 
    /* Step 2: BG group 0, blitted per line, recording has_background. */
    hd_blit_bg_group(0, line_out, screen_width, hd_line_has_bg);
@@ -1397,32 +1489,9 @@ static void hd_compose_line(uint32_t y, uint32_t *line_out,
    /* Step 3: behind-background sprites, per pixel. Records the lowest
     * opaque behind-BG sprite index into hd_line_low_bg_spr[x]. */
    for (x = 0; x < HD_SCREEN_WIDTH; x++)
-   {
-      hd_ppu_pixel_info *px = &hd_screen.pixels[(y << 8) | x];
-      uint32_t *out;
-      int low = 999;
-
-      if (px->sprite_count <= 0)
-         continue;
-      out = line_out + (size_t)x * scale;
-      for (k = px->sprite_count - 1; k >= 0; k--)
-      {
-         if (px->sprite[k].bg_priority)
-         {
-            hd_pack_tile *hd_sprite;
-            if (px->sprite[k].sprite_color_index != 0)
-               low = k;
-            hd_sprite = hd_get_matching_tile(x, y, &px->sprite[k], NULL);
-            if (hd_sprite)
-               hd_draw_tile(&px->sprite[k], hd_sprite, out,
-                     screen_width, scale);
-            else if (px->sprite[k].sprite_color_index != 0)
-               hd_draw_color(hd_palette[px->sprite[k].sprite_color],
-                     out, screen_width, scale);
-         }
-      }
-      hd_line_low_bg_spr[x] = (int16_t)low;
-   }
+      if (l->ref_count[x])
+         hd_line_low_bg_spr[x] = (int16_t)hd_draw_sprites(x, y, l, 1, 999,
+               line_out + (size_t)x * scale, screen_width, scale);
 
    /* Step 4: BG group 1, blitted per line, updating has_background. */
    hd_blit_bg_group(1, line_out, screen_width, hd_line_has_bg);
@@ -1433,19 +1502,24 @@ static void hd_compose_line(uint32_t y, uint32_t *line_out,
     * expects (it keys off hd_scroll_x_line + x). */
    for (x = 0; x < HD_SCREEN_WIDTH; x++)
    {
-      hd_ppu_pixel_info *px = &hd_screen.pixels[(y << 8) | x];
       uint32_t *out = line_out + (size_t)x * scale;
       hd_pack_tile *hd_tile = NULL;
+      hd_tile_view v;
 
-      if (px->tile.is_chr_ram || px->tile.tile_index != HD_NO_TILE)
-         hd_tile = hd_get_cached_matching_tile(x, y, &px->tile);
+      if (hd_view_background(l, x, &v))
+      {
+         hd_tile = hd_get_cached_matching_tile(x, y, &v);
+         if (v.replaced)
+            l->bg_replaced[x >> 3] |= (uint8_t)(1 << (x & 7));
+      }
 
       if (hd_tile)
-         hd_draw_tile(&px->tile, hd_tile, out, screen_width, scale);
+         hd_draw_tile(&v, hd_tile, out, screen_width, scale);
       else if (render_original)
       {
-         if (!hd_line_has_bg[x] || px->tile.bg_color_index != 0)
-            hd_draw_color(hd_palette[px->tile.bg_color], out,
+         uint8_t color = l->color[x];
+         if (!hd_line_has_bg[x] || !(color & 0x40))
+            hd_draw_color(hd_palette[color & 0x3F], out,
                   screen_width, scale);
       }
    }
@@ -1456,30 +1530,9 @@ static void hd_compose_line(uint32_t y, uint32_t *line_out,
    /* Step 7: front (above-background) sprites, gated by the recorded
     * lowest_bg_sprite for this pixel. */
    for (x = 0; x < HD_SCREEN_WIDTH; x++)
-   {
-      hd_ppu_pixel_info *px = &hd_screen.pixels[(y << 8) | x];
-      uint32_t *out;
-      int low;
-
-      if (px->sprite_count <= 0)
-         continue;
-      out = line_out + (size_t)x * scale;
-      low = hd_line_low_bg_spr[x];
-      for (k = px->sprite_count - 1; k >= 0; k--)
-      {
-         if (!px->sprite[k].bg_priority && low > k)
-         {
-            hd_pack_tile *hd_sprite =
-                  hd_get_matching_tile(x, y, &px->sprite[k], NULL);
-            if (hd_sprite)
-               hd_draw_tile(&px->sprite[k], hd_sprite, out,
-                     screen_width, scale);
-            else if (px->sprite[k].sprite_color_index != 0)
-               hd_draw_color(hd_palette[px->sprite[k].sprite_color],
-                     out, screen_width, scale);
-         }
-      }
-   }
+      if (l->ref_count[x])
+         hd_draw_sprites(x, y, l, 0, hd_line_low_bg_spr[x],
+               line_out + (size_t)x * scale, screen_width, scale);
 
    /* Step 8: BG group 3, blitted per line. */
    hd_blit_bg_group(3, line_out, screen_width, NULL);
@@ -1551,7 +1604,7 @@ const uint32_t *HDNes_ComposeFrame(void)
    int layer;
    int y;
 
-   if (!hdnes_active || !hd_frame_buf || !hd_screen.pixels)
+   if (!hdnes_active || !hd_frame_buf || !hd_screen.lines)
       return NULL;
 
    /* per-frame condition cache reset */

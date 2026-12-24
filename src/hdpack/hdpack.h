@@ -134,8 +134,11 @@ extern uint8_t hdnes_audio_voices[HDNES_VOICES_BYTES];
 
 /* ---- PPU hooks (ppu.c / pputile.h) -------------------------------- */
 
-/* Start of a visible scanline: snapshots loopy-t / fine-x scroll and
- * invalidates the per-line background fetch slots. */
+/* The background of a visible scanline is about to be fetched, which
+ * starts before the scanline does. */
+void HDNes_LineFetchStart(int line);
+
+/* Start of a visible scanline: snapshots loopy-t / fine-x scroll. */
 void HDNes_LineStart(int line);
 
 /* Called from pputile.h for every background tile fetch.  `slot` is the
@@ -153,9 +156,8 @@ void HDNes_BlankFrame(void);
  * fetch slots. */
 void HDNes_RecordBgGroup(int group, uint8_t xoffset);
 
-/* Called at the top of FetchSpriteData to invalidate the previous
- * line's sprite records. */
-void HDNes_SpriteFetchStart(void);
+/* The sprites recorded next are those of `line`. */
+void HDNes_SpriteFetchStart(int line);
 
 /* Called from FetchSpriteData for every sprite fetched for the next
  * scanline. */

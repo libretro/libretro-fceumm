@@ -41,38 +41,57 @@ typedef struct hd_tile_key
    uint8_t  is_chr_ram;
 } hd_tile_key;
 
-/* Per-pixel tile/sprite info recorded by the PPU hooks. */
-typedef struct hd_ppu_tile_info
+/* A tile on one scanline, recorded once by the PPU hooks: one per
+ * background fetch and one per sprite. */
+typedef struct hd_tile_rec
 {
-   uint32_t palette_colors;      /* keep adjacent to tile_data */
-   uint8_t  tile_data[16];
-   int32_t  tile_index;
-   uint8_t  is_chr_ram;
-
-   uint8_t  offset_x;
-   uint8_t  offset_y;
+   hd_tile_key key;              /* tile_index is HD_NO_TILE for none */
+   uint8_t  x;                   /* sprites: screen column */
+   uint8_t  offset_y;            /* row within the tile */
    uint8_t  hmirror;
    uint8_t  vmirror;
    uint8_t  bg_priority;
-
-   uint8_t  bg_color_index;
-   uint8_t  sprite_color_index;
-   uint8_t  bg_color;
-   uint8_t  sprite_color;
-   uint8_t  ppu_bg_color;
    uint8_t  palette_offset;
-} hd_ppu_tile_info;
+   uint8_t  ca0;                 /* sprites: the row's pattern bytes */
+   uint8_t  ca1;
+   uint8_t  colors[4];           /* sprites: palette indices */
+} hd_tile_rec;
 
-typedef struct hd_ppu_pixel_info
+/* A sprite covering a pixel: a record of any line, drawn as another tile
+ * when it was put there by an <addition>. */
+typedef struct hd_sprite_ref
 {
-   hd_ppu_tile_info tile;
-   hd_ppu_tile_info sprite[HD_MAX_SPRITES_PIXEL];
-   uint8_t sprite_count;
-} hd_ppu_pixel_info;
+   uint16_t addition;            /* index + 1, 0 for the record's own tile */
+   uint8_t  line;
+   uint8_t  rec;                 /* + HD_REF_BG for a background record */
+   uint8_t  offset_x;
+   uint8_t  flags;               /* colour index, HD_REF_REPLACED */
+} hd_sprite_ref;
+
+#define HD_REF_BG        0x80
+#define HD_REF_COLOR     0x03
+#define HD_REF_REPLACED  0x04    /* drawn as its fallback tile */
+
+typedef struct hd_line
+{
+   hd_tile_rec   bg[HD_BG_FETCH_SLOTS];
+   hd_tile_rec   sprites[HD_MAX_LINE_SPRITES];
+   hd_sprite_ref refs[HD_SCREEN_WIDTH][HD_MAX_SPRITES_PIXEL];
+   uint16_t bg_start;            /* first column with background tiles */
+   uint8_t  ref_count[HD_SCREEN_WIDTH];
+   uint8_t  color[HD_SCREEN_WIDTH];    /* background: palette index, 0x40
+                                        * where transparent */
+   uint8_t  group_x[HD_BG_GROUPS];     /* fine x scroll by 8 pixels */
+   uint8_t  bg_replaced[HD_SCREEN_WIDTH / 8];  /* bit set where drawn as
+                                                * the fallback tile */
+   uint8_t  sprite_count;
+   uint8_t  backdrop;
+} hd_line;
 
 typedef struct hd_screen_info
 {
-   hd_ppu_pixel_info *pixels;             /* HD_PIXEL_COUNT entries */
+   hd_line *lines;               /* HD_SCREEN_HEIGHT, and one more for what
+                                  * is fetched outside the picture */
    uint16_t line_tmp_vram_addr[HD_SCREEN_HEIGHT];
    uint8_t  line_x_scroll[HD_SCREEN_HEIGHT];
    uint8_t  line_grayscale[HD_SCREEN_HEIGHT];
