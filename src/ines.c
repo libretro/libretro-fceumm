@@ -1517,13 +1517,9 @@ static int iNES_Init(int num) {
 					/* FCEU_printf(" CHR-RAM:  %3d KiB\n", CHRRAMSize / 1024); */
 				}
 			}
-			if (head.ROM_type & 8)
-			{
-				if (ExtraNTARAM != NULL)
-				{
-					AddExState(ExtraNTARAM, 2048, 0, "EXNR");
-				}
-			}
+			/* The board or the VS System tables can also set four-screen. */
+			if (iNESCart.mirror == 2)
+				AddExState(ExtraNTARAM, 2048, 0, "EXNR");
 			tmp->init(&iNESCart);
 			return 1;
 		}

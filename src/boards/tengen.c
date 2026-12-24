@@ -26,6 +26,7 @@
 
 static uint8_t cmd, mirr, regs[11];
 static uint8_t rmode, IRQmode, IRQCount, IRQa, IRQLatch;
+static int32_t smallcount;	/* CPU cycles towards the next IRQ clock */
 
 static void (*cwrap)(uint32_t A, uint8_t V);
 static int _isM158;
@@ -39,11 +40,11 @@ static SFORMAT StateRegs[] = {
 	{ &IRQCount, 1, "IRQC" },
 	{ &IRQa, 1, "IRQA" },
 	{ &IRQLatch, 1, "IRQL" },
+	{ &smallcount, 4 | FCEUSTATE_RLSB, "IRQS" },
 	{ 0 }
 };
 
 static void FP_FASTAPASS(1) RAMBO1IRQHook(int a) {
-	static int32_t smallcount;
 	if (IRQmode) {
 		smallcount += a;
 		while (smallcount >= 4) {
@@ -165,6 +166,8 @@ static DECLFW(RAMBO1_Write) {
 
 static void RAMBO1Power(void) {
 	cmd = mirr = 0;
+	rmode = IRQmode = IRQCount = IRQa = IRQLatch = 0;
+	smallcount = 0;
 	regs[0] = regs[1] = regs[2] = regs[3] = regs[4] = regs[5] = ~0;
 	regs[6] = regs[7] = regs[8] = regs[9] = regs[10] = ~0;
 	Sync();

@@ -15,3 +15,6 @@ ntsc_simd
 ntsc_simd.exe
 ntsc_restrict_order
 ntsc_restrict_order.exe
+runahead_state
+runahead_state.exe
+runahead_state_test.nes

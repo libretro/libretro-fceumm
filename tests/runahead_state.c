@@ -1,0 +1,891 @@
+/* Savestates under run-ahead, with generated images (no external ROMs).
+ *
+ * Each case builds an image that keeps changing one piece of state from
+ * frame to frame. From a saved state the core plays a stretch of frames,
+ * hashing each frame's picture and sound. It then loads that state and
+ * plays the same frames again the way run-ahead does: each frame is run,
+ * saved, followed by one more frame, and loaded. Every frame must hash
+ * the same as in the first run, so a value the state leaves out fails
+ * the case that exercises it. A case marked flat also needs every
+ * picture to be one colour. A case with an index chunk also loads a
+ * state whose index is far out of range, which must not crash.
+ *
+ * Linux:
+ *   cc -std=c89 -pedantic -Wall -O1 \
+ *      -Isrc/drivers/libretro/libretro-common/include \
+ *      tests/runahead_state.c -o runahead_state -ldl
+ *   ./runahead_state ./fceumm_libretro.so [case ...]
+ * MSYS2 MINGW64:
+ *   cc -std=c89 -pedantic -Wall -O1 \
+ *      -Isrc/drivers/libretro/libretro-common/include \
+ *      tests/runahead_state.c -o runahead_state.exe
+ *   ./runahead_state.exe ./fceumm_libretro.dll [case ...]
+ *
+ * With no case named, all of them run. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include "libretro.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#define LIB_OPEN(p)    ((void *)LoadLibraryA(p))
+#else
+#include <dlfcn.h>
+#define LIB_OPEN(p)    dlopen((p), RTLD_NOW | RTLD_LOCAL)
+#endif
+
+#define ROM_NAME     "runahead_state_test.nes"
+#define WARM_FRAMES  60
+#define PLAY_FRAMES  300
+
+/* ---- frontend ---- */
+
+static unsigned long frame_hash;
+static unsigned pixel_bytes = 2;
+static int frame_flat;
+
+static void hash_bytes(const unsigned char *p, size_t n)
+{
+   size_t i;
+   for (i = 0; i < n; i++)
+      frame_hash = ((frame_hash ^ p[i]) * 16777619UL) & 0xFFFFFFFFUL;
+}
+
+static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)
+{
+   const unsigned char *first = (const unsigned char *)data;
+   unsigned x, y;
+   if (!data)
+      return;
+   for (y = 0; y < h; y++)
+   {
+      const unsigned char *row = first + y * pitch;
+      hash_bytes(row, (size_t)w * pixel_bytes);
+      for (x = 0; x < w; x++)
+         if (memcmp(row + x * pixel_bytes, first, pixel_bytes))
+            frame_flat = 0;
+   }
+}
+
+static void audio_cb(int16_t l, int16_t r)
+{
+   hash_bytes((const unsigned char *)&l, sizeof(l));
+   hash_bytes((const unsigned char *)&r, sizeof(r));
+}
+
+static size_t audio_batch_cb(const int16_t *d, size_t frames)
+{
+   hash_bytes((const unsigned char *)d, frames * 2 * sizeof(*d));
+   return frames;
+}
+
+static void input_poll_cb(void) { }
+
+static int16_t input_state_cb(unsigned port, unsigned dev, unsigned idx, unsigned id)
+{
+   (void)port; (void)dev; (void)idx; (void)id;
+   return 0;
+}
+
+static void log_cb(enum retro_log_level level, const char *fmt, ...)
+{
+   (void)level; (void)fmt;
+}
+
+static bool env_cb(unsigned cmd, void *data)
+{
+   switch (cmd)
+   {
+      case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+         pixel_bytes = (*(const enum retro_pixel_format *)data
+               == RETRO_PIXEL_FORMAT_XRGB8888) ? 4 : 2;
+         return true;
+      case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+      case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+         *(const char **)data = ".";
+         return true;
+      case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+         ((struct retro_log_callback *)data)->log = log_cb;
+         return true;
+      default:
+         return false;
+   }
+}
+
+/* ---- generated content ---- */
+
+/* 32 KiB PRG and 8 KiB CHR. Code starts at $E000, in the last 8 KiB,
+ * which every board used here maps there at power. CHR tile 1 is solid
+ * colour 3; every other tile is blank. Zero page $10, cleared at reset,
+ * is the frame counter of the cases that count frames. */
+static unsigned char image[16 + 0x8000 + 0x2000];
+static unsigned char *const prg = image + 16;
+static unsigned char *const chr = image + 16 + 0x8000;
+static unsigned pc;
+
+static void emit(unsigned b)
+{
+   prg[pc - 0x8000] = (unsigned char)b;
+   pc++;
+}
+
+static void op1(unsigned op, unsigned v)
+{
+   emit(op);
+   emit(v & 0xFF);
+}
+
+static void op2(unsigned op, unsigned a)
+{
+   emit(op);
+   emit(a & 0xFF);
+   emit(a >> 8);
+}
+
+/* A branch back to an address already emitted. */
+static void branch(unsigned op, unsigned to)
+{
+   emit(op);
+   emit((to - (pc + 1)) & 0xFF);
+}
+
+/* A branch forward: emit it, then land() it where it goes. */
+static unsigned branch_fwd(unsigned op)
+{
+   emit(op);
+   emit(0);
+   return pc - 1;
+}
+
+static void land(unsigned at)
+{
+   prg[at - 0x8000] = (unsigned char)(pc - (at + 1));
+}
+
+#define LDA_I(v)  op1(0xA9, v)
+#define LDX_I(v)  op1(0xA2, v)
+#define LDY_I(v)  op1(0xA0, v)
+#define AND_I(v)  op1(0x29, v)
+#define ORA_I(v)  op1(0x09, v)
+#define EOR_I(v)  op1(0x49, v)
+#define LDA(a)    op2(0xAD, a)
+#define STA(a)    op2(0x8D, a)
+#define STA_X(a)  op2(0x9D, a)
+#define STX(a)    op2(0x8E, a)
+#define INC(a)    op2(0xEE, a)
+#define JMP(a)    op2(0x4C, a)
+#define BNE(t)    branch(0xD0, t)
+#define BPL(t)    branch(0x10, t)
+#define TAX()     emit(0xAA)
+#define INX()     emit(0xE8)
+#define DEX()     emit(0xCA)
+#define DEY()     emit(0x88)
+#define PHA()     emit(0x48)
+#define PLA()     emit(0x68)
+#define SEI()     emit(0x78)
+#define CLI()     emit(0x58)
+#define CLD()     emit(0xD8)
+#define TXS()     emit(0x9A)
+#define RTI()     emit(0x40)
+
+static void wait_vblank(void)
+{
+   unsigned l = pc;
+   LDA(0x2002);
+   BPL(l);
+}
+
+/* About 1286 CPU cycles per count. */
+static void delay(unsigned count)
+{
+   unsigned outer, inner;
+   LDY_I(count);
+   outer = pc;
+   LDX_I(0);
+   inner = pc;
+   DEX();
+   BNE(inner);
+   DEY();
+   BNE(outer);
+}
+
+static void vram_fill(unsigned addr, unsigned value, unsigned pages)
+{
+   unsigned outer, inner;
+   LDA_I(addr >> 8);
+   STA(0x2006);
+   LDA_I(addr & 0xFF);
+   STA(0x2006);
+   LDA_I(value);
+   LDY_I(pages);
+   outer = pc;
+   LDX_I(0);
+   inner = pc;
+   STA(0x2007);
+   DEX();
+   BNE(inner);
+   DEY();
+   BNE(outer);
+}
+
+/* Black backdrop, colour 3 of every palette white. */
+static void palette_init(void)
+{
+   unsigned l;
+   LDA_I(0x3F);
+   STA(0x2006);
+   LDA_I(0x00);
+   STA(0x2006);
+   LDY_I(8);
+   l = pc;
+   LDA_I(0x0F);
+   STA(0x2007);
+   LDA_I(0x30);
+   STA(0x2007);
+   STA(0x2007);
+   STA(0x2007);
+   DEY();
+   BNE(l);
+}
+
+static void idle(void)
+{
+   JMP(pc);
+}
+
+/* DMC: a looping 4081-byte sample of varied bytes at the highest rate.
+ * The byte fetched ahead of the shift register changes all the time. */
+static unsigned build_dmc(unsigned *nmi, unsigned *irq)
+{
+   unsigned i, seed = 1;
+
+   for (i = 0; i < 0xFF1; i++)
+   {
+      seed = (seed * 1103515245UL + 12345UL) & 0x7FFFFFFFUL;
+      prg[0x4000 + i] = (unsigned char)(seed >> 16);
+   }
+   LDA_I(0x4F);            /* loop, rate 15 */
+   STA(0x4010);
+   LDA_I(0x40);
+   STA(0x4011);
+   LDA_I(0x00);            /* sample at $C000 */
+   STA(0x4012);
+   LDA_I(0xFF);            /* 4081 bytes */
+   STA(0x4013);
+   LDA_I(0x10);
+   STA(0x4015);
+   idle();
+   *nmi = *irq = pc;
+   RTI();
+   return 0;
+}
+
+/* Pulse 1 with a sweep whose divider, reloaded as it should be, never
+ * runs out. Every other frame the NMI handler writes $4001 and resets
+ * the frame sequencer, whose half-frame clock takes that reload, then
+ * writes $4001 again after the frame's last half-frame clock: this
+ * reload is still pending when the frame ends, and the next frame's
+ * first half-frame clock takes it. Without it the divider runs out and
+ * the sweep changes the period. */
+static unsigned build_sweep(unsigned *nmi, unsigned *irq)
+{
+   unsigned odd;
+
+   LDA_I(0x40);            /* no frame IRQ */
+   STA(0x4017);
+   LDA_I(0x01);
+   STA(0x4015);
+   LDA_I(0xBF);            /* duty 2, halt, constant volume 15 */
+   STA(0x4000);
+   LDA_I(0x00);            /* period $200 */
+   STA(0x4002);
+   LDA_I(0x02);
+   STA(0x4003);
+   wait_vblank();
+   wait_vblank();
+   LDA_I(0x80);
+   STA(0x2000);
+   idle();
+
+   *nmi = pc;
+   LDA(0x0010);
+   EOR_I(0x01);
+   STA(0x0010);
+   odd = branch_fwd(0xF0); /* beq */
+   LDA_I(0xA9);            /* sweep on, divider period 2, negate, shift 1 */
+   STA(0x4001);
+   LDA_I(0x80);            /* 5-step: half-frame clock now */
+   STA(0x4017);
+   delay(13);
+   LDA_I(0xA9);
+   STA(0x4001);
+   land(odd);
+   *irq = pc;
+   RTI();
+   return 0;
+}
+
+/* Pulse 1 with a decaying envelope. Every other frame the NMI handler
+ * writes $4003 after the frame's last quarter-frame clock: the envelope
+ * restart is still pending when the frame ends. */
+static unsigned build_envelope(unsigned *nmi, unsigned *irq)
+{
+   unsigned odd;
+
+   LDA_I(0x40);            /* no frame IRQ */
+   STA(0x4017);
+   LDA_I(0x01);
+   STA(0x4015);
+   LDA_I(0xA3);            /* duty 2, halt, decay period 4 */
+   STA(0x4000);
+   LDA_I(0x00);            /* period $200 */
+   STA(0x4002);
+   LDA_I(0x02);
+   STA(0x4003);
+   wait_vblank();
+   wait_vblank();
+   LDA_I(0x80);
+   STA(0x2000);
+   idle();
+
+   *nmi = pc;
+   LDA(0x0010);
+   EOR_I(0x01);
+   STA(0x0010);
+   odd = branch_fwd(0xF0); /* beq */
+   LDA_I(0x80);            /* 5-step: quarter-frame clock now */
+   STA(0x4017);
+   delay(19);
+   LDA_I(0x02);
+   STA(0x4003);
+   land(odd);
+   *irq = pc;
+   RTI();
+   return 0;
+}
+
+/* Palette entry $3F04, which the picture never shows: each NMI copies
+ * it to the backdrop, then stores the frame count in it. */
+static unsigned build_palette(unsigned *nmi, unsigned *irq)
+{
+   wait_vblank();
+   wait_vblank();
+   LDA_I(0x0A);            /* background on, nothing but backdrop */
+   STA(0x2001);
+   LDA_I(0x80);
+   STA(0x2000);
+   idle();
+
+   *nmi = pc;
+   LDA_I(0x3F);
+   STA(0x2006);
+   LDA_I(0x04);
+   STA(0x2006);
+   LDA(0x2007);
+   TAX();
+   LDA_I(0x3F);
+   STA(0x2006);
+   LDA_I(0x00);
+   STA(0x2006);
+   STX(0x2007);
+   LDA_I(0x3F);
+   STA(0x2006);
+   LDA_I(0x04);
+   STA(0x2006);
+   INC(0x0010);
+   LDA(0x0010);
+   AND_I(0x3F);
+   STA(0x2007);
+   LDA_I(0x00);
+   STA(0x2006);
+   STA(0x2006);
+   STA(0x2005);
+   STA(0x2005);
+   *irq = pc;
+   RTI();
+   return 0;
+}
+
+/* Mapper 99 is always four-screen, whatever the header says. Each NMI
+ * copies a byte of name table 2 to the backdrop, then stores the frame
+ * count in it. */
+static unsigned build_four_screen(unsigned *nmi, unsigned *irq)
+{
+   wait_vblank();
+   wait_vblank();
+   LDA_I(0x0A);            /* background on, nothing but backdrop */
+   STA(0x2001);
+   LDA_I(0x80);
+   STA(0x2000);
+   idle();
+
+   *nmi = pc;
+   LDA_I(0x28);
+   STA(0x2006);
+   LDA_I(0x00);
+   STA(0x2006);
+   LDA(0x2007);            /* fills the read buffer */
+   LDA(0x2007);
+   TAX();
+   LDA_I(0x3F);
+   STA(0x2006);
+   LDA_I(0x00);
+   STA(0x2006);
+   STX(0x2007);
+   LDA_I(0x28);
+   STA(0x2006);
+   LDA_I(0x00);
+   STA(0x2006);
+   INC(0x0010);
+   LDA(0x0010);
+   AND_I(0x3F);
+   STA(0x2007);
+   LDA_I(0x00);
+   STA(0x2006);
+   STA(0x2006);
+   STA(0x2005);
+   STA(0x2005);
+   *irq = pc;
+   RTI();
+   return 99;
+}
+
+/* VRC6 (mapper 24): the saw at its longest period, which holds each
+ * level for thousands of CPU cycles. */
+static unsigned build_vrc6(unsigned *nmi, unsigned *irq)
+{
+   LDA_I(0x00);
+   STA(0x9003);
+   LDA_I(0x2A);            /* accumulator rate */
+   STA(0xB000);
+   LDA_I(0xFF);
+   STA(0xB001);
+   LDA_I(0x8F);            /* enable, period $FFF */
+   STA(0xB002);
+   idle();
+   *nmi = *irq = pc;
+   RTI();
+   return 24;
+}
+
+/* RAMBO-1 (mapper 64): the IRQ counter clocked every 4 CPU cycles.
+ * The main loop counts; each IRQ writes the count to the DAC, so an
+ * IRQ moved by a cycle can change the sound. */
+static unsigned build_rambo1(unsigned *nmi, unsigned *irq)
+{
+   unsigned l;
+
+   LDA_I(0x40);            /* no frame IRQ */
+   STA(0x4017);
+   LDA_I(0x3F);
+   STA(0xC000);            /* latch */
+   STA(0xC001);            /* reload, CPU cycle mode */
+   STA(0xE001);            /* enable */
+   CLI();
+   l = pc;
+   INC(0x0010);
+   JMP(l);
+
+   *irq = pc;
+   PHA();
+   LDA(0x0010);
+   AND_I(0x7F);
+   STA(0x4011);
+   STA(0xE000);            /* acknowledge */
+   STA(0xE001);
+   PLA();
+   *nmi = pc;
+   RTI();
+   return 64;
+}
+
+/* Mappers 95 and 207 take the mirroring from the CHR bank of each
+ * pattern fetch: here banks 0-3 select nametable A, which is blank,
+ * and bank 4 (sprites at $1000) nametable B, whose upper half is
+ * filled with tile 1. The NMI handler moves the sprite pattern table between
+ * $0000 and $1000 every frame. A frame with sprites at $1000 ends on a
+ * bank 4 fetch; the next one fetches from bank 0 only, and goes back
+ * to nametable A only if it knows the last fetch selected B. */
+static void mirror_test(unsigned mapper)
+{
+   unsigned l;
+
+   wait_vblank();
+   wait_vblank();
+   if (mapper == 207)
+   {
+      LDA_I(0x80);         /* $0000 2 KiB bank 0, nametable B */
+      STA(0x7EF0);
+   }
+   else
+   {
+      LDA_I(0x00);
+      STA(0x8000);
+      LDA_I(0x20);         /* $0000 2 KiB bank 0, nametable B */
+      STA(0x8001);
+   }
+   vram_fill(0x2000, 0x01, 2);
+   if (mapper == 207)
+   {
+      LDA_I(0x00);         /* nametable A */
+      STA(0x7EF0);
+      LDA_I(0x02);         /* $0800 2 KiB bank 1, nametable A */
+      STA(0x7EF1);
+      LDA_I(0x84);         /* $1000 1 KiB bank 4, nametable B */
+      STA(0x7EF2);
+   }
+   else
+   {
+      LDA_I(0x00);         /* nametable A */
+      STA(0x8001);
+      LDA_I(0x01);
+      STA(0x8000);
+      LDA_I(0x02);         /* $0800 2 KiB bank 1, nametable A */
+      STA(0x8001);
+      LDA_I(0x02);
+      STA(0x8000);
+      LDA_I(0x24);         /* $1000 1 KiB bank 4, nametable B */
+      STA(0x8001);
+   }
+   vram_fill(0x2000, 0x00, 4);
+   palette_init();
+   LDA_I(0xFF);            /* every sprite below the picture */
+   LDX_I(0x00);
+   l = pc;
+   STA_X(0x0200);
+   INX();
+   BNE(l);
+   LDA_I(0x00);
+   STA(0x2003);
+   LDA_I(0x02);
+   STA(0x4014);
+   LDA_I(0x00);
+   STA(0x2005);
+   STA(0x2005);
+   LDA_I(0x1E);
+   STA(0x2001);
+   LDA_I(0x80);
+   STA(0x2000);
+   idle();
+}
+
+static unsigned build_m95(unsigned *nmi, unsigned *irq)
+{
+   mirror_test(95);
+   *nmi = pc;
+   LDA(0x0010);
+   EOR_I(0x08);
+   STA(0x0010);
+   ORA_I(0x80);
+   STA(0x2000);
+   *irq = pc;
+   RTI();
+   return 95;
+}
+
+/* Each NMI selects nametable A for bank 4, points the PPU address at
+ * that bank, then selects nametable B for it. The picture fetches from
+ * bank 0 only, so it shows nametable A, which is blank. */
+static unsigned build_m95_write(unsigned *nmi, unsigned *irq)
+{
+   mirror_test(95);
+   *nmi = pc;
+   LDA_I(0x02);
+   STA(0x8000);
+   LDA_I(0x04);
+   STA(0x8001);
+   LDA_I(0x10);
+   STA(0x2006);
+   LDA_I(0x00);
+   STA(0x2006);
+   LDA_I(0x24);
+   STA(0x8001);
+   LDA_I(0x00);
+   STA(0x2006);
+   STA(0x2006);
+   STA(0x2005);
+   STA(0x2005);
+   *irq = pc;
+   RTI();
+   return 95;
+}
+
+static unsigned build_m207(unsigned *nmi, unsigned *irq)
+{
+   mirror_test(207);
+   *nmi = pc;
+   LDA(0x0010);
+   EOR_I(0x08);
+   STA(0x0010);
+   ORA_I(0x80);
+   STA(0x2000);
+   *irq = pc;
+   RTI();
+   return 207;
+}
+
+typedef unsigned (*build_t)(unsigned *nmi, unsigned *irq);
+
+static const struct
+{
+   const char *name;
+   build_t build;
+   int flat;
+   const char *index; /* a 4-byte chunk used as an index */
+} cases[] = {
+   { "dmc",     build_dmc,         0, NULL },
+   { "sweep",   build_sweep,       0, NULL },
+   { "envelope", build_envelope,   0, NULL },
+   { "palette", build_palette,     0, NULL },
+   { "4screen", build_four_screen, 0, NULL },
+   { "vrc6",    build_vrc6,        0, "BC03" },
+   { "rambo1",  build_rambo1,      0, NULL },
+   { "m95",     build_m95,         0, "LPPU" },
+   { "m95wr",   build_m95_write,   1, NULL },
+   { "m207",    build_m207,        0, "LPPU" }
+};
+
+#define NUM_CASES (sizeof(cases) / sizeof(cases[0]))
+
+static int write_rom(const char *path, build_t build)
+{
+   unsigned nmi, irq, mapper, i;
+   FILE *f;
+
+   memset(image, 0, sizeof(image));
+   pc = 0xE000;
+   SEI();
+   CLD();
+   LDX_I(0xFF);
+   TXS();
+   LDA_I(0x00);
+   STA(0x0010);
+   mapper = build(&nmi, &irq);
+
+   memcpy(image, "NES\x1A", 4);
+   image[4] = 2; /* 32 KiB PRG */
+   image[5] = 1; /* 8 KiB CHR */
+   image[6] = (unsigned char)((mapper & 0x0F) << 4);
+   image[7] = (unsigned char)(mapper & 0xF0);
+   for (i = 0; i < 16; i++)
+      chr[0x10 + i] = 0xFF;
+   prg[0x7FFA] = (unsigned char)(nmi & 0xFF);
+   prg[0x7FFB] = (unsigned char)(nmi >> 8);
+   prg[0x7FFC] = 0x00;
+   prg[0x7FFD] = 0xE0;
+   prg[0x7FFE] = (unsigned char)(irq & 0xFF);
+   prg[0x7FFF] = (unsigned char)(irq >> 8);
+
+   f = fopen(path, "wb");
+   if (!f)
+      return 0;
+   if (fwrite(image, 1, sizeof(image), f) != sizeof(image))
+   {
+      fclose(f);
+      return 0;
+   }
+   return fclose(f) == 0;
+}
+
+/* ---- test ---- */
+
+typedef struct
+{
+   void (*set_environment)(retro_environment_t);
+   void (*set_video_refresh)(retro_video_refresh_t);
+   void (*set_audio_sample)(retro_audio_sample_t);
+   void (*set_audio_sample_batch)(retro_audio_sample_batch_t);
+   void (*set_input_poll)(retro_input_poll_t);
+   void (*set_input_state)(retro_input_state_t);
+   void (*init)(void);
+   void (*deinit)(void);
+   bool (*load_game)(const struct retro_game_info *);
+   void (*unload_game)(void);
+   void (*run)(void);
+   size_t (*serialize_size)(void);
+   bool (*serialize)(void *, size_t);
+   bool (*unserialize)(const void *, size_t);
+} core_t;
+
+static core_t c;
+
+/* The symbol is copied out as the type the loader returns: casting a
+ * function pointer to void * is not C89. */
+static int load_sym(void *lib, const char *name, void *dst)
+{
+#ifdef _WIN32
+   FARPROC p = GetProcAddress((HMODULE)lib, name);
+#else
+   void *p = dlsym(lib, name);
+#endif
+   if (!p)
+   {
+      fprintf(stderr, "missing %s\n", name);
+      return 0;
+   }
+   memcpy(dst, &p, sizeof(p));
+   return 1;
+}
+
+static unsigned long run_frame(void)
+{
+   frame_hash = 2166136261UL;
+   c.run();
+   return frame_hash;
+}
+
+/* 0 pass, 1 fail, 2 could not run. */
+static int run_case(unsigned n)
+{
+   static unsigned long plain[PLAY_FRAMES];
+   struct retro_game_info gi;
+   unsigned char *start = NULL, *ahead = NULL;
+   size_t size;
+   int i, diff = -1, mixed = -1, ret = 2;
+
+   if (!write_rom(ROM_NAME, cases[n].build))
+   {
+      fprintf(stderr, "cannot write %s\n", ROM_NAME);
+      return 2;
+   }
+   memset(&gi, 0, sizeof(gi));
+   gi.path = ROM_NAME;
+   if (!c.load_game(&gi))
+   {
+      fprintf(stderr, "%s: load failed\n", cases[n].name);
+      remove(ROM_NAME);
+      return 2;
+   }
+
+   for (i = 0; i < WARM_FRAMES; i++)
+      run_frame();
+   size  = c.serialize_size();
+   start = (unsigned char *)malloc(size);
+   ahead = (unsigned char *)malloc(size);
+   if (!size || !start || !ahead || !c.serialize(start, size))
+      goto done;
+   for (i = 0; i < PLAY_FRAMES; i++)
+   {
+      frame_flat = 1;
+      plain[i]   = run_frame();
+      if (cases[n].flat && !frame_flat && mixed < 0)
+         mixed = i;
+   }
+
+   if (!c.unserialize(start, size))
+      goto done;
+   for (i = 0; i < PLAY_FRAMES; i++)
+   {
+      if (run_frame() != plain[i] && diff < 0)
+         diff = i;
+      if (!c.serialize(ahead, size))
+         goto done;
+      run_frame();
+      if (!c.unserialize(ahead, size))
+         goto done;
+   }
+
+   if (cases[n].index)
+   {
+      size_t at;
+      for (at = 0; at + 12 <= size; at++)
+         if (!memcmp(start + at, cases[n].index, 4))
+            break;
+      if (at + 12 > size)
+         goto done;
+      start[at + 11] = 0xC0; /* the top byte of a little-endian value */
+      c.unserialize(start, size);
+      run_frame();
+   }
+
+   if (diff >= 0)
+      printf("%-8s FAIL: frame %d differs\n", cases[n].name, diff);
+   if (mixed >= 0)
+      printf("%-8s FAIL: frame %d is not one colour\n", cases[n].name, mixed);
+   ret = diff >= 0 || mixed >= 0;
+   if (!ret)
+      printf("%-8s PASS\n", cases[n].name);
+
+done:
+   if (ret == 2)
+      printf("%-8s FAIL: savestate call failed\n", cases[n].name);
+   c.unload_game();
+   free(start);
+   free(ahead);
+   remove(ROM_NAME);
+   return ret;
+}
+
+int main(int argc, char **argv)
+{
+   void *lib;
+   unsigned n;
+   int i, fail = 0;
+
+   if (argc < 2)
+   {
+      fprintf(stderr, "usage: %s core [case ...]\n", argv[0]);
+      return 2;
+   }
+   for (i = 2; i < argc; i++)
+   {
+      for (n = 0; n < NUM_CASES; n++)
+         if (!strcmp(argv[i], cases[n].name))
+            break;
+      if (n == NUM_CASES)
+      {
+         fprintf(stderr, "unknown case %s\n", argv[i]);
+         return 2;
+      }
+   }
+
+   lib = LIB_OPEN(argv[1]);
+   if (!lib)
+   {
+      fprintf(stderr, "cannot load %s\n", argv[1]);
+      return 1;
+   }
+   if (!load_sym(lib, "retro_set_environment", &c.set_environment)
+         || !load_sym(lib, "retro_set_video_refresh", &c.set_video_refresh)
+         || !load_sym(lib, "retro_set_audio_sample", &c.set_audio_sample)
+         || !load_sym(lib, "retro_set_audio_sample_batch", &c.set_audio_sample_batch)
+         || !load_sym(lib, "retro_set_input_poll", &c.set_input_poll)
+         || !load_sym(lib, "retro_set_input_state", &c.set_input_state)
+         || !load_sym(lib, "retro_init", &c.init)
+         || !load_sym(lib, "retro_deinit", &c.deinit)
+         || !load_sym(lib, "retro_load_game", &c.load_game)
+         || !load_sym(lib, "retro_unload_game", &c.unload_game)
+         || !load_sym(lib, "retro_run", &c.run)
+         || !load_sym(lib, "retro_serialize_size", &c.serialize_size)
+         || !load_sym(lib, "retro_serialize", &c.serialize)
+         || !load_sym(lib, "retro_unserialize", &c.unserialize))
+      return 1;
+
+   c.set_environment(env_cb);
+   c.init();
+   c.set_video_refresh(video_cb);
+   c.set_audio_sample(audio_cb);
+   c.set_audio_sample_batch(audio_batch_cb);
+   c.set_input_poll(input_poll_cb);
+   c.set_input_state(input_state_cb);
+
+   for (n = 0; n < NUM_CASES; n++)
+   {
+      if (argc > 2)
+      {
+         for (i = 2; i < argc; i++)
+            if (!strcmp(argv[i], cases[n].name))
+               break;
+         if (i == argc)
+            continue;
+      }
+      if (run_case(n))
+         fail = 1;
+   }
+
+   c.deinit();
+   printf("%s\n", fail ? "FAIL" : "PASS");
+   return fail;
+}
