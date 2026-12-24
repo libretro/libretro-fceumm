@@ -1607,6 +1607,16 @@ uint32_t HDNes_GetScale(void)
    return hdnes_active ? hd.scale : 1;
 }
 
+int HDNes_NoSpriteLimit(void)
+{
+   return hdnes_active && (hd.option_flags & HD_OPT_NO_SPRITE_LIMIT) != 0;
+}
+
+uint32_t *HDNes_FrameNumber(void)
+{
+   return &hd_screen.frame_number;
+}
+
 int HDNes_HasAudio(void)
 {
    return hdnes_active && (hd.bgm_count > 0 || hd.sfx_count > 0);
@@ -1799,9 +1809,6 @@ void HDNes_PostLoadInit(void)
       HDNes_Unload();
       return;
    }
-
-   if (hd.option_flags & HD_OPT_NO_SPRITE_LIMIT)
-      FCEUI_DisableSpriteLimitation(1);
 
    hd_audio_init();
    hdnes_active = 1;

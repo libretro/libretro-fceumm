@@ -1,0 +1,555 @@
+/* HD pack state that is not the console's own, with generated NROM and
+ * mapper 19 images and packs (no external ROMs). Each case is one image
+ * with a pack:
+ *
+ *   frames     a frameRange condition shows the same pictures when every
+ *              frame is run ahead (run, save, run, load) as in plain play
+ *   watch      a pack that watches a mapper register ($4800 of mapper
+ *              19, which steps an address when read) leaves the game's
+ *              state as it is with a pack that does not
+ *   line0      sprites below the picture do not show on its top line
+ *   limit      disableSpriteLimit draws all sprites of a line, though
+ *              the core option says to keep the limit
+ *   reset      after a reset the pack shows what the PPU does: nothing
+ *
+ * Linux:
+ *   cc -std=c89 -pedantic -Wall -O1 \
+ *      -Isrc/drivers/libretro/libretro-common/include \
+ *      tests/hdpack_state.c -o hdpack_state -ldl
+ *   ./hdpack_state ./fceumm_libretro.so
+ * MSYS2 MINGW64:
+ *   cc -std=c89 -pedantic -Wall -O1 \
+ *      -Isrc/drivers/libretro/libretro-common/include \
+ *      tests/hdpack_state.c -o hdpack_state.exe
+ *   ./hdpack_state.exe ./fceumm_libretro.dll */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "libretro.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#define LIB_OPEN(p)    ((void *)LoadLibraryA(p))
+#define LIB_SYM(h, s)  ((void *)GetProcAddress((HMODULE)(h), (s)))
+#else
+#include <dlfcn.h>
+#define LIB_OPEN(p)    dlopen((p), RTLD_NOW | RTLD_LOCAL)
+#define LIB_SYM(h, s)  dlsym((h), (s))
+#endif
+
+#define ROM_NAME   "hdpack_state_test.nes"
+#define PACK_DIR   "HdPacks"
+#define PACK_GAME  PACK_DIR "/hdpack_state_test"
+#define PACK_FILE  PACK_GAME "/hires.txt"
+#define PACK_IMAGE PACK_GAME "/a.dds"
+
+#define WIDTH      256
+#define HEIGHT     240
+#define WARM       30
+#define FRAMES     100
+#define IMAGE      0x0032C864UL   /* the one colour of a.dds */
+
+/* ---- frontend ---- */
+
+static unsigned long picture[HEIGHT * WIDTH];
+static int pixel_bytes = 2;
+
+static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)
+{
+   unsigned x, y;
+   memset(picture, 0, sizeof(picture));
+   if (!data || pixel_bytes != 4)
+      return;
+   for (y = 0; y < h && y < HEIGHT; y++)
+   {
+      const unsigned int *row = (const unsigned int *)
+            ((const char *)data + y * pitch);
+      for (x = 0; x < w && x < WIDTH; x++)
+         picture[y * WIDTH + x] = row[x] & 0xFFFFFFUL;
+   }
+}
+
+static void audio_cb(int16_t l, int16_t r) { (void)l; (void)r; }
+static size_t audio_batch_cb(const int16_t *d, size_t n) { (void)d; return n; }
+static void input_poll_cb(void) { }
+static int16_t input_state_cb(unsigned a, unsigned b, unsigned c, unsigned d)
+{
+   (void)a; (void)b; (void)c; (void)d;
+   return 0;
+}
+
+static bool env_cb(unsigned cmd, void *data)
+{
+   switch (cmd)
+   {
+      case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+         pixel_bytes = (*(const enum retro_pixel_format *)data
+               == RETRO_PIXEL_FORMAT_XRGB8888) ? 4 : 2;
+         return true;
+      case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+      case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+         *(const char **)data = ".";
+         return true;
+      case RETRO_ENVIRONMENT_GET_VARIABLE:
+      {
+         struct retro_variable *var = (struct retro_variable *)data;
+         if (strcmp(var->key, "fceumm_nospritelimit"))
+            return false;
+         var->value = "disabled";
+         return true;
+      }
+      default:
+         return false;
+   }
+}
+
+/* ---- generated content ---- */
+
+static unsigned char prg[0x8000];
+static unsigned at;
+
+static void op(const unsigned char *p, unsigned n)
+{
+   memcpy(prg + at, p, n);
+   at += n;
+}
+
+static void store(unsigned v, unsigned addr)
+{
+   unsigned char b[5];
+   b[0] = 0xA9;                      /* lda #v    */
+   b[1] = (unsigned char)v;
+   b[2] = 0x8D;                      /* sta addr  */
+   b[3] = (unsigned char)addr;
+   b[4] = (unsigned char)(addr >> 8);
+   op(b, 5);
+}
+
+/* `count` solid sprites side by side with their tops at `y`, moving right
+ * a pixel a frame. The code is in every 8 KiB bank,
+ * so it runs whichever bank the board has at $C000. */
+static int write_rom(int mapper, unsigned y, unsigned count)
+{
+   static const unsigned char start[] = {
+      0x78, 0xD8, 0xA2, 0xFF, 0x9A,  /* sei cld ldx #$FF txs     */
+      0xA2, 0x00, 0xA9, 0xF8,        /* ldx #0 lda #$F8          */
+      0x9D, 0x00, 0x02, 0xE8,        /* sta $0200,x  inx         */
+      0xD0, 0xFA };                  /* bne -6                   */
+   static const unsigned char nmi[] = {
+      0xE6, 0x10, 0xA5, 0x10,        /* inc $10  lda $10         */
+      0x8D, 0x00, 0x48,              /* sta $4800                */
+      0xEE, 0x03, 0x02,              /* inc $0203                */
+      0xA9, 0x00, 0x8D, 0x03, 0x20,  /* lda #0  sta $2003        */
+      0xA9, 0x02, 0x8D, 0x14, 0x40,  /* lda #2  sta $4014        */
+      0x40 };                        /* rti                      */
+   static unsigned char chr[0x2000];
+   unsigned char hdr[16];
+   unsigned i, idle, nmi_at;
+   FILE *f;
+
+   memset(prg, 0, sizeof(prg));
+   at = 0;
+   op(start, sizeof(start));
+   if (mapper == 19)
+      store(0x80, 0xF800);           /* sound RAM 0, step on access */
+   store(0x3F, 0x2006);
+   store(0x00, 0x2006);
+   for (i = 0; i < 32; i++)
+      store(i < 16 ? 0x0F : 0x16, 0x2007);
+   for (i = 0; i < count; i++)
+   {
+      store(y, 0x200 + i * 4);
+      store(1, 0x201 + i * 4);
+      store(0, 0x202 + i * 4);
+      store(8 + i * 16, 0x203 + i * 4);
+   }
+   store(0x00, 0x2005);
+   store(0x00, 0x2005);
+   store(0x1E, 0x2001);
+   store(0x80, 0x2000);
+   idle          = 0xC000 + at;
+   prg[at]       = 0x4C;             /* jmp self */
+   prg[at + 1]   = (unsigned char)idle;
+   prg[at + 2]   = (unsigned char)(idle >> 8);
+   at           += 3;
+   nmi_at        = 0xC000 + at;
+   op(nmi, sizeof(nmi));
+   for (i = 1; i < 4; i++)
+      memcpy(prg + i * 0x2000, prg, 0x400);
+   prg[0x7FFA] = (unsigned char)nmi_at;
+   prg[0x7FFB] = (unsigned char)(nmi_at >> 8);
+   prg[0x7FFC] = 0x00;
+   prg[0x7FFD] = 0xC0;
+   prg[0x7FFE] = (unsigned char)idle;
+   prg[0x7FFF] = (unsigned char)(idle >> 8);
+
+   memset(chr, 0, sizeof(chr));
+   memset(chr + 16, 0xFF, 16);
+   memset(hdr, 0, sizeof(hdr));
+   memcpy(hdr, "NES\x1A", 4);
+   hdr[4] = 2;
+   hdr[5] = 1;
+   hdr[6] = (unsigned char)((mapper & 15) << 4);
+   hdr[7] = (unsigned char)(mapper & 0xF0);
+
+   f = fopen(ROM_NAME, "wb");
+   if (!f)
+      return 0;
+   fwrite(hdr, 1, sizeof(hdr), f);
+   fwrite(prg, 1, sizeof(prg), f);
+   fwrite(chr, 1, sizeof(chr), f);
+   return fclose(f) == 0;
+}
+
+static void put32(unsigned char *p, unsigned long v)
+{
+   p[0] = (unsigned char)v;
+   p[1] = (unsigned char)(v >> 8);
+   p[2] = (unsigned char)(v >> 16);
+   p[3] = (unsigned char)(v >> 24);
+}
+
+static int make_dir(const char *path)
+{
+#ifdef _WIN32
+   return CreateDirectoryA(path, NULL) || GetLastError() == ERROR_ALREADY_EXISTS;
+#else
+   char cmd[256];
+   sprintf(cmd, "mkdir -p %s", path);
+   return system(cmd) == 0;
+#endif
+}
+
+/* A pack of one 256x240 picture in one colour, with the given lines. */
+static int write_pack(const char *lines)
+{
+   unsigned char hdr[128];
+   unsigned char px[4];
+   long i;
+   FILE *f;
+
+   if (!make_dir(PACK_DIR) || !make_dir(PACK_GAME))
+      return 0;
+   f = fopen(PACK_IMAGE, "wb");
+   if (!f)
+      return 0;
+   memset(hdr, 0, sizeof(hdr));
+   memcpy(hdr, "DDS ", 4);
+   put32(hdr + 4, 124);
+   put32(hdr + 8, 0x100F);
+   put32(hdr + 12, HEIGHT);
+   put32(hdr + 16, WIDTH);
+   put32(hdr + 20, WIDTH * 4);
+   put32(hdr + 76, 32);
+   put32(hdr + 80, 0x41);
+   put32(hdr + 88, 32);
+   put32(hdr + 92, 0x00FF0000UL);
+   put32(hdr + 96, 0x0000FF00UL);
+   put32(hdr + 100, 0x000000FFUL);
+   put32(hdr + 104, 0xFF000000UL);
+   put32(hdr + 108, 0x1000);
+   fwrite(hdr, 1, sizeof(hdr), f);
+   put32(px, 0xFF000000UL | IMAGE);
+   for (i = 0; i < (long)WIDTH * HEIGHT; i++)
+      fwrite(px, 1, sizeof(px), f);
+   if (fclose(f))
+      return 0;
+
+   f = fopen(PACK_FILE, "w");
+   if (!f)
+      return 0;
+   fprintf(f, "<ver>108\n<scale>1\n%s", lines);
+   return fclose(f) == 0;
+}
+
+static void remove_files(void)
+{
+   remove(ROM_NAME);
+   remove(PACK_FILE);
+   remove(PACK_IMAGE);
+#ifdef _WIN32
+   RemoveDirectoryA(PACK_GAME);
+   RemoveDirectoryA(PACK_DIR);
+#else
+   remove(PACK_GAME);
+   remove(PACK_DIR);
+#endif
+}
+
+/* ---- core ---- */
+
+typedef struct
+{
+   void (*set_environment)(retro_environment_t);
+   void (*set_video_refresh)(retro_video_refresh_t);
+   void (*set_audio_sample)(retro_audio_sample_t);
+   void (*set_audio_sample_batch)(retro_audio_sample_batch_t);
+   void (*set_input_poll)(retro_input_poll_t);
+   void (*set_input_state)(retro_input_state_t);
+   void (*init)(void);
+   void (*deinit)(void);
+   bool (*load_game)(const struct retro_game_info *);
+   void (*unload_game)(void);
+   void (*reset)(void);
+   void (*run)(void);
+   size_t (*serialize_size)(void);
+   bool (*serialize)(void *, size_t);
+   bool (*unserialize)(const void *, size_t);
+} core_t;
+
+static core_t c;
+
+static int load_sym(void *lib, const char *name, void *dst)
+{
+   void *p = LIB_SYM(lib, name);
+   if (!p)
+   {
+      fprintf(stderr, "missing %s\n", name);
+      return 0;
+   }
+   memcpy(dst, &p, sizeof(p));
+   return 1;
+}
+
+static int start_game(void)
+{
+   struct retro_game_info gi;
+   memset(&gi, 0, sizeof(gi));
+   gi.path = ROM_NAME;
+   c.set_environment(env_cb);
+   c.init();
+   c.set_video_refresh(video_cb);
+   c.set_audio_sample(audio_cb);
+   c.set_audio_sample_batch(audio_batch_cb);
+   c.set_input_poll(input_poll_cb);
+   c.set_input_state(input_state_cb);
+   if (c.load_game(&gi))
+      return 1;
+   printf("FAIL: load\n");
+   c.deinit();
+   return 0;
+}
+
+static void stop_game(void)
+{
+   c.unload_game();
+   c.deinit();
+}
+
+static void run_frames(int n)
+{
+   while (n-- > 0)
+      c.run();
+}
+
+static unsigned long hash_picture(void)
+{
+   unsigned long h = 2166136261UL;
+   long i;
+   for (i = 0; i < (long)WIDTH * HEIGHT; i++)
+      h = ((h ^ picture[i]) * 16777619UL) & 0xFFFFFFFFUL;
+   return h;
+}
+
+/* Pixels of one line, or of the whole picture for -1, in the image's
+ * colour. */
+static unsigned count_image(int line)
+{
+   unsigned n = 0;
+   long i   = line < 0 ? 0 : (long)line * WIDTH;
+   long end = line < 0 ? (long)WIDTH * HEIGHT : i + WIDTH;
+   for (; i < end; i++)
+      if (picture[i] == IMAGE)
+         n++;
+   return n;
+}
+
+/* ---- cases ---- */
+
+static int test_frames(void)
+{
+   static unsigned long plain[FRAMES];
+   unsigned char *first, *state;
+   size_t size;
+   int i, shown = 0, bad = 0;
+
+   if (!write_rom(0, 100, 1) || !write_pack(
+            "<condition>f,frameRange,32,16\n[f]<background>a.dds,1\n")
+         || !start_game())
+      return 1;
+   run_frames(WARM);
+   size  = c.serialize_size();
+   first = (unsigned char *)malloc(size);
+   state = (unsigned char *)malloc(size);
+   if (!first || !state || !c.serialize(first, size))
+      bad = 1;
+   for (i = 0; i < FRAMES && !bad; i++)
+   {
+      c.run();
+      plain[i] = hash_picture();
+      if (count_image(-1))
+         shown++;
+   }
+   if (!bad && (!shown || shown == FRAMES))
+   {
+      printf("FAIL: frames: shown in %d of %d frames\n", shown, FRAMES);
+      bad = 1;
+   }
+   else if (!bad)
+   {
+      c.unserialize(first, size);
+      for (i = 0; i < FRAMES; i++)
+      {
+         c.run();
+         if (hash_picture() != plain[i])
+            bad++;
+         c.serialize(state, size);
+         c.run();
+         c.unserialize(state, size);
+      }
+      if (bad)
+         printf("FAIL: frames: %d of %d differ under run-ahead\n", bad, FRAMES);
+   }
+   free(first);
+   free(state);
+   stop_game();
+   return bad != 0;
+}
+
+static int test_watch(void)
+{
+   unsigned char *state[2];
+   size_t size[2];
+   int i, bad = 0;
+
+   for (i = 0; i < 2; i++)
+   {
+      state[i] = NULL;
+      size[i]  = 0;
+      if (!write_rom(19, 100, 1) || !write_pack(i
+               ? "<condition>m,memoryCheckConstant,4800,==,5\n"
+                 "[m]<background>a.dds,1\n"
+               : "<condition>m,memoryCheckConstant,0010,==,5\n"
+                 "[m]<background>a.dds,1\n")
+            || !start_game())
+         return 1;
+      run_frames(WARM);
+      size[i]  = c.serialize_size();
+      state[i] = (unsigned char *)malloc(size[i]);
+      if (!state[i] || !c.serialize(state[i], size[i]))
+         bad = 1;
+      stop_game();
+   }
+   if (bad || size[0] != size[1] || memcmp(state[0], state[1], size[0]))
+   {
+      printf("FAIL: watch: watching a register changes the game\n");
+      bad = 1;
+   }
+   free(state[0]);
+   free(state[1]);
+   return bad;
+}
+
+static int test_line0(void)
+{
+   unsigned n = 0;
+   int i;
+   if (!write_rom(0, 236, 1) || !write_pack(
+            "<img>a.dds\n<tile>0,1,00000000,0,0,1,Y\n") || !start_game())
+      return 1;
+   for (i = 0; i < WARM * 2; i++)
+   {
+      c.run();
+      n += count_image(0);
+   }
+   if (n)
+      printf("FAIL: line0: %u sprite pixels on the top line\n", n);
+   else if (count_image(HEIGHT - 1) != 8)
+   {
+      printf("FAIL: line0: the sprite is not on the bottom line\n");
+      n = 1;
+   }
+   stop_game();
+   return n != 0;
+}
+
+static int test_limit(void)
+{
+   unsigned n;
+   if (!write_rom(0, 100, 12) || !write_pack("<options>disableSpriteLimit\n"
+            "<img>a.dds\n<tile>0,1,00000000,0,0,1,Y\n") || !start_game())
+      return 1;
+   run_frames(4);
+   n = count_image(104);
+   if (n != 96)
+      printf("FAIL: limit: %u of 96 sprite pixels on the line\n", n);
+   stop_game();
+   return n != 96;
+}
+
+static int test_reset(void)
+{
+   unsigned n;
+   long i;
+   int bad = 0;
+   if (!write_rom(0, 100, 1) || !write_pack("<img>a.dds\n"
+            "<tile>0,1,00000000,0,0,1,Y\n") || !start_game())
+      return 1;
+   run_frames(WARM);
+   n = count_image(-1);
+   c.reset();
+   c.run();
+   for (i = 1; i < (long)WIDTH * HEIGHT; i++)
+      if (picture[i] != picture[0])
+         bad = 1;
+   if (n != 64 || bad)
+   {
+      printf("FAIL: reset: the frame before the reset is still shown\n");
+      bad = 1;
+   }
+   stop_game();
+   return bad;
+}
+
+int main(int argc, char **argv)
+{
+   void *lib;
+   int fail = 0;
+
+   if (argc < 2)
+   {
+      fprintf(stderr, "usage: %s core\n", argv[0]);
+      return 2;
+   }
+   lib = LIB_OPEN(argv[1]);
+   if (!lib)
+   {
+      fprintf(stderr, "cannot load %s\n", argv[1]);
+      return 1;
+   }
+   if (!load_sym(lib, "retro_set_environment", &c.set_environment)
+         || !load_sym(lib, "retro_set_video_refresh", &c.set_video_refresh)
+         || !load_sym(lib, "retro_set_audio_sample", &c.set_audio_sample)
+         || !load_sym(lib, "retro_set_audio_sample_batch", &c.set_audio_sample_batch)
+         || !load_sym(lib, "retro_set_input_poll", &c.set_input_poll)
+         || !load_sym(lib, "retro_set_input_state", &c.set_input_state)
+         || !load_sym(lib, "retro_init", &c.init)
+         || !load_sym(lib, "retro_deinit", &c.deinit)
+         || !load_sym(lib, "retro_load_game", &c.load_game)
+         || !load_sym(lib, "retro_unload_game", &c.unload_game)
+         || !load_sym(lib, "retro_reset", &c.reset)
+         || !load_sym(lib, "retro_run", &c.run)
+         || !load_sym(lib, "retro_serialize_size", &c.serialize_size)
+         || !load_sym(lib, "retro_serialize", &c.serialize)
+         || !load_sym(lib, "retro_unserialize", &c.unserialize))
+      return 1;
+
+   fail += test_frames();
+   fail += test_watch();
+   fail += test_line0();
+   fail += test_limit();
+   fail += test_reset();
+   remove_files();
+   printf("%s\n", fail ? "FAIL" : "PASS");
+   return fail != 0;
+}

@@ -2210,6 +2210,7 @@ static void check_variables(bool startup)
    struct retro_variable var = {0};
    char key[256];
    int i, enable_apu;
+   int no_sprite_limit = 0;
    bool stereo_filter_updated = false;
 
    /* 1 = Performs only geometry update: e.g. overscans */
@@ -2328,10 +2329,12 @@ static void check_variables(bool startup)
    var.key = "fceumm_nospritelimit";
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
-   {
-      int no_sprite_limit = (!strcmp(var.value, "enabled")) ? 1 : 0;
-      FCEUI_DisableSpriteLimitation(no_sprite_limit);
-   }
+      no_sprite_limit = (!strcmp(var.value, "enabled")) ? 1 : 0;
+#ifdef HAVE_HDPACK
+   if (HDNes_NoSpriteLimit())
+      no_sprite_limit = 1;
+#endif
+   FCEUI_DisableSpriteLimitation(no_sprite_limit);
 
    var.key = "fceumm_overclocking";
 
@@ -4321,6 +4324,7 @@ bool retro_load_game(const struct retro_game_info *info)
       if (hdnes_active)
       {
          HDNes_InstallAudioHandlers();
+         AddExState(HDNes_FrameNumber(), 4, 1, "HDFR");
          if (HDNes_HasAudio())
          {
             AddExState(&hdnes_audio_ss, sizeof(hdnes_audio_ss), 0, "HDAU");

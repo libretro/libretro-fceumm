@@ -67,7 +67,6 @@ static uint8_t hd_bg_group_x[HD_BG_GROUPS];
 static hd_sprite_rec hd_sprites[HD_MAX_LINE_SPRITES];
 static int hd_sprite_max = 0;
 static int hd_cur_line = -1;
-static uint32_t hd_frame_counter = 0;
 
 int hd_ppu_init(void)
 {
@@ -82,7 +81,7 @@ int hd_ppu_init(void)
    memset(hd_sprites, 0, sizeof(hd_sprites));
    hd_sprite_max = 0;
    hd_cur_line = -1;
-   hd_frame_counter = 0;
+   hd_screen.frame_number = 0;
    return 1;
 }
 
@@ -150,6 +149,21 @@ void HDNes_RecordBgFetch(int slot, uint8_t *tile_base, uint8_t attr_pal,
    else
       f->abs_index = hd_chr_index(tile_base);
    f->valid = 1;
+}
+
+/* The PPU shows nothing for its first frames after a power-on or reset,
+ * and no line is recorded: drop what the last frame left behind. */
+void HDNes_BlankFrame(void)
+{
+   int i;
+   memset(hd_screen.pixels, 0, HD_PIXEL_COUNT * sizeof(*hd_screen.pixels));
+   for (i = 0; i < HD_PIXEL_COUNT; i++)
+      hd_screen.pixels[i].tile.tile_index = HD_NO_TILE;
+   memset(hd_screen.line_tmp_vram_addr, 0,
+         sizeof(hd_screen.line_tmp_vram_addr));
+   memset(hd_screen.line_x_scroll, 0, sizeof(hd_screen.line_x_scroll));
+   memset(hd_screen.line_grayscale, 0, sizeof(hd_screen.line_grayscale));
+   memset(hd_screen.line_emphasis, 0, sizeof(hd_screen.line_emphasis));
 }
 
 void HDNes_RecordBgGroup(int group, uint8_t xoffset)
@@ -355,16 +369,28 @@ void HDNes_RecordLine(int line, const uint8_t *xbuf_line, int rendis)
 
 /* ---- watched memory --------------------------------------------------- */
 
+/* What memory holds at a CPU address, as Mesen's DebugRead sees it. A
+ * watch must not change the machine, so a register is never read: many
+ * advance an address, acknowledge an IRQ or shift out a bit. */
 static uint8_t hd_debug_cpu_read(uint32_t addr)
 {
+   readfunc f;
    addr &= 0xFFFF;
    if (addr < 0x2000)
       return RAM[addr & 0x7FF];
    if (addr < 0x4020)
-      return 0; /* register space reads have side effects; refuse */
-   if (ARead[addr])
-      return ARead[addr](addr);
-   return 0;
+      return 0;
+   if (addr >= 0x8000)
+      return Page[addr >> 11][addr];
+   f = ARead[addr];
+   if (!f)
+      return 0;
+   /* $6000-$7FFF is RAM a board may read its own way. Below it only
+    * mapped pages and the MMC5's own RAM are memory. */
+   if (addr >= 0x6000 || f == CartBR || f == CartBROB ||
+         (MMC5Hack && addr >= 0x5C00))
+      return f(addr);
+   return (uint8_t)(addr >> 8);
 }
 
 static uint8_t hd_debug_ppu_read(uint32_t addr)
@@ -389,7 +415,7 @@ void HDNes_FrameEnd(void)
    uint32_t i;
    if (!hdnes_active)
       return;
-   hd_screen.frame_number = ++hd_frame_counter;
+   hd_screen.frame_number++;
    for (i = 0; i < hd.watch_count; i++)
    {
       uint32_t addr = hd.watch_addrs[i];

@@ -1256,6 +1256,10 @@ int FCEUPPU_Loop(int skip) {
 	/* Needed for Knight Rider, possibly others. */
 	if (ppudead) {
 		memset(XBuf, 0x80, 256 * 240);
+#ifdef HAVE_HDPACK
+		if (hdnes_active)
+			HDNes_BlankFrame();
+#endif
 		X6502_Run(scanlines_per_frame * (256 + 85));
 		ppudead--;
 	} else {
@@ -1308,6 +1312,11 @@ int FCEUPPU_Loop(int skip) {
 
 			/* Clean this stuff up later. */
 			spork = numsprites = 0;
+#ifdef HAVE_HDPACK
+			/* Those fetched for line 240 are not line 0's either. */
+			if (hdnes_active)
+				HDNes_SpriteFetchStart();
+#endif
 			ResetRL(XBuf);
 
 			X6502_Run(16 - kook);

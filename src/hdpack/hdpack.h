@@ -57,7 +57,7 @@ int HDNes_LoadPack(const char *system_dir, const char *rom_path);
 int HDNes_PackLoaded(void);
 
 /* Must be called after FCEUI_LoadGame succeeded: resolves CHR ROM
- * information, fallback tiles, sprite-limit option, allocates the
+ * information, fallback tiles, allocates the
  * screen-info buffers, decodes the images and loads the audio files:
  * a running game neither allocates nor reads a file. */
 void HDNes_PostLoadInit(void);
@@ -74,6 +74,13 @@ int HDNes_PatchRom(const uint8_t *rom, size_t rom_size,
 
 uint32_t HDNes_GetScale(void);
 int HDNes_HasAudio(void);
+
+/* The pack asks for more than 8 sprites a line, whatever the option. */
+int HDNes_NoSpriteLimit(void);
+
+/* Frames run since load, for frameRange conditions. Serialized, or
+ * run-ahead counts each frame more than once. */
+uint32_t *HDNes_FrameNumber(void);
 
 /* ---- video (libretro.c) ------------------------------------------ */
 
@@ -137,6 +144,9 @@ void HDNes_LineStart(int line);
  * the tile. */
 void HDNes_RecordBgFetch(int slot, uint8_t *tile_base, uint8_t attr_pal,
       uint8_t fine_y);
+
+/* The PPU is still warming up and put out a blank frame. */
+void HDNes_BlankFrame(void);
 
 /* Called from pputile.h when an 8-pixel group is emitted; records the
  * fine-x scroll active for that group so pixels can be mapped back to
