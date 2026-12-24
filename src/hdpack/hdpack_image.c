@@ -47,13 +47,14 @@ static void hd_premultiply_alpha(uint32_t *pixels, size_t count)
    size_t i;
    for (i = 0; i < count; i++)
    {
-      if (pixels[i] < 0xFF000000u)
+      uint32_t c = pixels[i];
+      if (c < 0xFF000000u)
       {
-         uint8_t *output = (uint8_t*)&pixels[i];
-         unsigned alpha = (unsigned)output[3] + 1;
-         output[0] = (uint8_t)((alpha * output[0]) >> 8);
-         output[1] = (uint8_t)((alpha * output[1]) >> 8);
-         output[2] = (uint8_t)((alpha * output[2]) >> 8);
+         uint32_t alpha = (c >> 24) + 1;
+         uint32_t rb    = ((c & 0x00FF00FFu) * alpha) >> 8;
+         uint32_t g     = ((c & 0x0000FF00u) * alpha) >> 8;
+         pixels[i] = (c & 0xFF000000u) | (rb & 0x00FF00FFu) |
+               (g & 0x0000FF00u);
       }
    }
 }

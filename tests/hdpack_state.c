@@ -14,6 +14,8 @@
  *   column     a background tile is replaced in all of the picture, on
  *              every line of every frame
  *   nobg       with CHR RAM, a background that is switched off is gone
+ *   blend      translucent, added and subtracted images give the colours
+ *              worked out here, on any byte order
  *   order      of two tiles for the same key the first one is drawn
  *   fallback   automaticFallbackTiles draws a tile the pack defines for
  *              one that looks the same, and <fallback> goes before it
@@ -174,7 +176,7 @@ static int write_rom(int mapper, unsigned y, unsigned count)
    store(0x3F, 0x2006);
    store(0x00, 0x2006);
    for (i = 0; i < 32; i++)
-      store(i < 16 ? 0x0F : 0x16, 0x2007);
+      store(i < 16 ? 0x00 : 0x16, 0x2007);
    for (i = 0; i < count; i++)
    {
       store(y, 0x200 + i * 4);
@@ -243,6 +245,8 @@ static int make_dir(const char *path)
 }
 
 /* A pack of one 256x240 picture in one colour, with the given lines. */
+static unsigned long image_argb = 0xFF000000UL | IMAGE;
+
 static int write_pack(const char *lines)
 {
    unsigned char hdr[128];
@@ -271,7 +275,7 @@ static int write_pack(const char *lines)
    put32(hdr + 104, 0xFF000000UL);
    put32(hdr + 108, 0x1000);
    fwrite(hdr, 1, sizeof(hdr), f);
-   put32(px, 0xFF000000UL | IMAGE);
+   put32(px, image_argb);
    for (i = 0; i < (long)WIDTH * HEIGHT; i++)
       fwrite(px, 1, sizeof(px), f);
    if (fclose(f))
@@ -605,6 +609,64 @@ static int test_nobg(void)
    return 1;
 }
 
+/* One colour channel of a pixel after an image went over it. */
+static unsigned long blended(unsigned long under, unsigned long argb,
+      const char *mode, int shift)
+{
+   long a = (long)(argb >> 24);
+   long o = (long)((under >> shift) & 0xFF);
+   long c = (((long)((argb >> shift) & 0xFF)) * (a + 1)) >> 8;
+   if (!strcmp(mode, "Add"))
+      c = o + c;
+   else if (!strcmp(mode, "Subtract"))
+      c = o - c;
+   else
+      c = c + ((o * (256 - a)) >> 8);
+   if (c > 255)
+      c = 255;
+   if (c < 0)
+      c = 0;
+   return (unsigned long)c << shift;
+}
+
+static int test_blend(void)
+{
+   static const char *const modes[] = { "Alpha", "Add", "Subtract" };
+   static const unsigned long images[] = {
+      0x80C86414UL, 0xFE10F0A0UL, 0x01FFFFFFUL, 0x40103050UL };
+   unsigned long under = 0;
+   int i, m, bad = 0;
+
+   for (i = -1; i < 4; i++)
+      for (m = 0; m < 3; m++)
+      {
+         char lines[64];
+         unsigned long want;
+         sprintf(lines, "<background>a.dds,1,0,0,10,0,0,%s\n", modes[m]);
+         image_argb = i < 0 ? 0 : images[i];
+         if (!write_rom(0, 100, 1) || !write_pack(lines) || !start_game())
+            return 1;
+         run_frames(6);
+         stop_game();
+         if (i < 0)
+         {
+            under = picture[0];
+            continue;
+         }
+         want = blended(under, images[i], modes[m], 16)
+            | blended(under, images[i], modes[m], 8)
+            | blended(under, images[i], modes[m], 0);
+         if (picture[0] != want)
+         {
+            printf("FAIL: blend: %s %08lx over %06lx is %06lx, not %06lx\n",
+                  modes[m], images[i], under, picture[0], want);
+            bad = 1;
+         }
+      }
+   image_argb = 0xFF000000UL | IMAGE;
+   return bad;
+}
+
 static int test_order(void)
 {
    /* The tile at 9999,9999 is not on the image and draws nothing. */
@@ -734,6 +796,7 @@ int main(int argc, char **argv)
    fail += test_reset();
    fail += test_column();
    fail += test_nobg();
+   fail += test_blend();
    fail += test_order();
    fail += test_fallback();
    fail += test_names();

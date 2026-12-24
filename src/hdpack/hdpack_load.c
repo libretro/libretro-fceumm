@@ -788,7 +788,7 @@ static void hd_process_tile(char **tok, int ntok, uint16_t *cond_idx,
          tile->cond_count = 0;
    }
 
-   tile->force_disable_cache = 0;
+   tile->varies = 0;
    for (i = 0; i < tile->cond_count; i++)
    {
       const hd_condition *c = &hd.conds[tile->cond_idx[i]];
@@ -799,11 +799,12 @@ static void hd_process_tile(char **tok, int ntok, uint16_t *cond_idx,
          case HD_COND_POS_CHECK_Y:
          case HD_COND_ORIGIN_POS_CHECK_X:
          case HD_COND_ORIGIN_POS_CHECK_Y:
-            tile->force_disable_cache = 1;
+            tile->varies |= HD_VARIES_BACKGROUND | HD_VARIES_SPRITE;
             break;
          case HD_COND_TILE_NEARBY:
+            tile->varies |= HD_VARIES_SPRITE;
             if ((c->tile_x % 8) != 0 || (c->tile_y % 8) != 0)
-               tile->force_disable_cache = 1;
+               tile->varies |= HD_VARIES_BACKGROUND;
             break;
          default:
             break;

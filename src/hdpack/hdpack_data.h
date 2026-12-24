@@ -187,6 +187,11 @@ typedef struct hd_bitmap
 
 /* ---- tiles ---------------------------------------------------------- */
 
+/* Whether a tile's conditions can change from one pixel of a background
+ * tile, or of a sprite, to the next. */
+#define HD_VARIES_BACKGROUND 1
+#define HD_VARIES_SPRITE     2
+
 typedef struct hd_pack_tile
 {
    hd_tile_key key;
@@ -203,7 +208,7 @@ typedef struct hd_pack_tile
    uint16_t *cond_idx;
    uint16_t  cond_count;
    uint16_t  frame_conds;        /* leading ones with use_cache set */
-   uint8_t   force_disable_cache;
+   uint8_t   varies;             /* HD_VARIES_* for its conditions */
 
    const uint32_t *hd_data;      /* width * height ARGB, lent by the tile's
                                   * sheet; NULL when it draws nothing */

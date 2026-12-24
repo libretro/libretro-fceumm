@@ -28,22 +28,8 @@ typedef struct hd_bg_cfg
    int32_t scroll_y;
    int32_t min_x;
    int32_t max_x;
-   /* Per-line cache, filled by hd_on_line_start so the per-pixel draw
-    * avoids re-deriving the bitmap, blend mode and brightness. */
    const uint32_t *row;          /* first source pixel for this line, at
-                                  * bitmap column (left - scroll_x)*scale */
-   uint32_t        bmp_width;
-   uint8_t         blend_mode;
-   uint8_t         brightness;
-   uint8_t         simple_copy;  /* scale==1, ALPHA blend, brightness 255 */
-   /* Screen-x range (inclusive) over which this line's source bitmap
-    * row has any non-transparent pixel, derived from the bitmap's
-    * per-row extent. The span blit intersects [min_x,max_x] with this
-    * to skip fully-transparent leading/trailing runs. If the source
-    * bitmap lacks precomputed extents, opaque_lo/opaque_hi cover the
-    * whole width so behaviour is unchanged. */
-   int32_t         opaque_lo;
-   int32_t         opaque_hi;
+                                  * screen column -scroll_x */
 } hd_bg_cfg;
 
 static hd_bg_cfg hd_bg_cfgs[HD_BG_LAYER_COUNT];
@@ -77,8 +63,8 @@ static int8_t *hd_cond_results;
 typedef struct hd_live_tile
 {
    uint32_t frame;               /* hd_live_frame when valid */
-   uint32_t tile;                /* (index + 1) * 2, + 1 if a tile on the way
-                                  * rules out hd_cached_tile */
+   uint32_t tile;                /* (index + 1) * 4, + HD_VARIES_* of the
+                                  * tiles on the way */
 } hd_live_tile;
 
 static hd_live_tile *hd_live_tiles;
@@ -640,7 +626,7 @@ int hd_render_load_images(void)
    }
    for (i = 0; i < hd.bg_bitmap_count; i++)
    {
-      if (hd_bitmap_decode(&hd.bg_bitmaps[i]) && hd.scale == 1)
+      if (hd_bitmap_decode(&hd.bg_bitmaps[i]))
          hd_bitmap_find_extents(&hd.bg_bitmaps[i]);
    }
    /* A sheet no tile is cut from still holds its file. */
@@ -656,44 +642,53 @@ int hd_render_load_images(void)
 
 /* ---- colour helpers ------------------------------------------------------ */
 
-static INLINE void hd_blend_alpha(uint8_t *output, const uint8_t *input)
+/* Pixels are 0xAARRGGBB. Red and blue go together in one word, green in
+ * another, with the bit above each to catch what does not fit. The
+ * result is opaque. */
+
+#define HD_RB(c) ((c) & 0x00FF00FFu)
+#define HD_G(c)  (((c) >> 8) & 0xFFu)
+#define HD_PIXEL(rb, g) (0xFF000000u | HD_RB(rb) | (((g) & 0xFFu) << 8))
+
+/* `in` is premultiplied. */
+static INLINE uint32_t hd_blend_alpha(uint32_t out, uint32_t in)
 {
-   unsigned inverted_alpha = 256 - input[3];
-   output[0] = (uint8_t)(input[0] + ((inverted_alpha * output[0]) >> 8));
-   output[1] = (uint8_t)(input[1] + ((inverted_alpha * output[1]) >> 8));
-   output[2] = (uint8_t)(input[2] + ((inverted_alpha * output[2]) >> 8));
-   output[3] = 0xFF;
+   uint32_t inverted = 256 - (in >> 24);
+   uint32_t rb = HD_RB(in) + HD_RB((HD_RB(out) * inverted) >> 8);
+   uint32_t g  = HD_G(in) + ((HD_G(out) * inverted) >> 8);
+   return HD_PIXEL(rb, g);
 }
 
-static INLINE void hd_blend_add(uint8_t *output, const uint8_t *input)
+static INLINE uint32_t hd_blend_add(uint32_t out, uint32_t in)
 {
-   int v;
-   v = (int)input[0] + output[0]; output[0] = (uint8_t)(v > 255 ? 255 : v);
-   v = (int)input[1] + output[1]; output[1] = (uint8_t)(v > 255 ? 255 : v);
-   v = (int)input[2] + output[2]; output[2] = (uint8_t)(v > 255 ? 255 : v);
-   output[3] = 0xFF;
+   uint32_t rb = HD_RB(out) + HD_RB(in);
+   uint32_t g  = HD_G(out) + HD_G(in);
+   uint32_t hi = rb & 0x01000100u;
+   rb |= hi - (hi >> 8);
+   if (g > 255)
+      g = 255;
+   return HD_PIXEL(rb, g);
 }
 
-static INLINE void hd_blend_subtract(uint8_t *output, const uint8_t *input)
+static INLINE uint32_t hd_blend_subtract(uint32_t out, uint32_t in)
 {
-   int v;
-   v = (int)output[0] - input[0]; output[0] = (uint8_t)(v < 0 ? 0 : v);
-   v = (int)output[1] - input[1]; output[1] = (uint8_t)(v < 0 ? 0 : v);
-   v = (int)output[2] - input[2]; output[2] = (uint8_t)(v < 0 ? 0 : v);
-   output[3] = 0xFF;
+   uint32_t rb = (HD_RB(out) | 0x01000100u) - HD_RB(in);
+   uint32_t g  = HD_G(out) > HD_G(in) ? HD_G(out) - HD_G(in) : 0;
+   uint32_t hi = rb & 0x01000100u;
+   rb &= hi - (hi >> 8);
+   return HD_PIXEL(rb, g);
 }
 
-static INLINE uint32_t hd_adjust_brightness(const uint8_t *input,
-      int brightness)
+static INLINE uint32_t hd_adjust_brightness(uint32_t in, int brightness)
 {
-   int r = (brightness * ((int)input[0] + 1)) >> 8;
-   int g = (brightness * ((int)input[1] + 1)) >> 8;
-   int b = (brightness * ((int)input[2] + 1)) >> 8;
+   int r = (brightness * ((int)((in >> 16) & 0xFF) + 1)) >> 8;
+   int g = (brightness * ((int)((in >> 8) & 0xFF) + 1)) >> 8;
+   int b = (brightness * ((int)(in & 0xFF) + 1)) >> 8;
    if (r > 255) r = 255;
    if (g > 255) g = 255;
    if (b > 255) b = 255;
-   return (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16) |
-         ((uint32_t)input[3] << 24);
+   return (in & 0xFF000000u) | ((uint32_t)r << 16) | ((uint32_t)g << 8) |
+         (uint32_t)b;
 }
 
 static INLINE void hd_draw_color(uint32_t color, uint32_t *out,
@@ -710,119 +705,108 @@ static INLINE void hd_draw_color(uint32_t color, uint32_t *out,
 
 /* ---- HD tile draw --------------------------------------------------------- */
 
+/* Draw `n` screen pixels of a tile, from the one viewed to the right. */
 static void hd_draw_tile(const hd_tile_view *view,
-      const hd_pack_tile *hd_tile, uint32_t *out, uint32_t screen_width,
-      uint32_t scale)
+      const hd_pack_tile *hd_tile, uint32_t n, uint32_t *out,
+      uint32_t screen_width, uint32_t scale)
 {
-   const uint32_t *bitmap = hd_tile->hd_data;
    const hd_tile_rec *rec = view->rec;
-   uint32_t tile_width = 8 * scale;
-   uint8_t tile_offset_x = rec->hmirror
-         ? (uint8_t)(7 - view->offset_x) : view->offset_x;
-   int32_t bitmap_offset = (int32_t)((rec->offset_y * scale) *
-         tile_width + tile_offset_x * scale);
-   int32_t small_inc = 1;
-   int32_t large_inc = (int32_t)(tile_width - scale);
+   int32_t width      = (int32_t)(8 * scale);
+   int32_t row        = (int32_t)(rec->offset_y * scale);
+   int32_t column     = (int32_t)(view->offset_x * scale);
+   int32_t pitch      = width;
+   int32_t step       = 1;
+   int32_t brightness = hd_tile->brightness;
+   const uint32_t *in;
    uint32_t x, y;
 
-   if (hd_tile->fully_transparent)
-      return;
-   if (hd_tile->width != tile_width)
+   if (hd_tile->fully_transparent || hd_tile->width != (uint32_t)width)
       return;
 
    if (rec->hmirror)
    {
-      bitmap_offset += (int32_t)scale - 1;
-      small_inc = -1;
-      large_inc = (int32_t)(tile_width + scale);
+      column = width - 1 - column;
+      step   = -1;
    }
    if (rec->vmirror)
    {
-      bitmap_offset += (int32_t)(tile_width * (scale - 1));
-      large_inc = (rec->hmirror ? (int32_t)scale : -(int32_t)scale)
-            - (int32_t)tile_width;
+      row   += (int32_t)scale - 1;
+      pitch  = -width;
    }
+   in = hd_tile->hd_data + row * width + column;
+   n *= scale;
 
-   if (hd_tile->has_transparent || hd_tile->brightness != 255)
+   for (y = 0; y < scale; y++)
    {
-      for (y = 0; y < scale; y++)
+      const uint32_t *p = in;
+      if (!hd_tile->has_transparent)
       {
-         for (x = 0; x < scale; x++)
-         {
-            uint32_t rgb;
-            uint32_t src = bitmap[bitmap_offset];
-            if (hd_tile->brightness == 255)
-               rgb = src;
-            else
-               rgb = hd_adjust_brightness(
-                     (const uint8_t*)&bitmap[bitmap_offset],
-                     hd_tile->brightness);
-
-            if (!hd_tile->has_transparent ||
-                  (src & 0xFF000000u) == 0xFF000000u)
-               *out = rgb;
-            else if (src & 0xFF000000u)
-               hd_blend_alpha((uint8_t*)out, (const uint8_t*)&rgb);
-
-            out++;
-            bitmap_offset += small_inc;
-         }
-         bitmap_offset += large_inc;
-         out += screen_width - scale;
+         if (brightness == 255)
+            for (x = 0; x < n; x++, p += step)
+               out[x] = *p;
+         else
+            for (x = 0; x < n; x++, p += step)
+               out[x] = hd_adjust_brightness(*p, brightness);
       }
-   }
-   else
-   {
-      for (y = 0; y < scale; y++)
+      else
       {
-         for (x = 0; x < scale; x++)
+         for (x = 0; x < n; x++, p += step)
          {
-            *out = bitmap[bitmap_offset];
-            out++;
-            bitmap_offset += small_inc;
+            uint32_t pixel = *p;
+            if (pixel < 0x01000000u)
+               continue;
+            if (brightness != 255)
+               pixel = hd_adjust_brightness(pixel, brightness);
+            out[x] = pixel >= 0xFF000000u ? pixel :
+                  hd_blend_alpha(out[x], pixel);
          }
-         bitmap_offset += large_inc;
-         out += screen_width - scale;
       }
+      in  += pitch;
+      out += screen_width;
    }
 }
 
 /* ---- custom backgrounds ---------------------------------------------------- */
 
-static void hd_draw_custom_background(const hd_background *bg,
-      const uint32_t *png, uint32_t width, uint32_t *out,
-      uint32_t screen_width, uint32_t scale)
+/* Blend `n` pixels of a background image over a row of the frame. */
+static void hd_blend_row(const hd_background *bg, const uint32_t *in,
+      uint32_t *out, uint32_t n)
 {
-   uint32_t i, j;
+   int32_t brightness = bg->brightness;
+   uint32_t i;
 
-   for (i = 0; i < scale; i++)
+   switch (bg->blend_mode)
    {
-      for (j = 0; j < scale; j++)
-      {
-         uint32_t pixel = png[j];
-         if (bg->brightness != 255)
-            pixel = hd_adjust_brightness((const uint8_t*)&png[j],
-                  bg->brightness);
-         switch (bg->blend_mode)
+      case HD_BLEND_ALPHA:
+         for (i = 0; i < n; i++)
          {
-            case HD_BLEND_ALPHA:
-               if (pixel >= 0xFF000000u)
-                  out[j] = pixel;
-               else if (pixel >= 0x01000000u)
-                  hd_blend_alpha((uint8_t*)&out[j],
-                        (const uint8_t*)&pixel);
-               break;
-            case HD_BLEND_ADD:
-               hd_blend_add((uint8_t*)&out[j], (const uint8_t*)&pixel);
-               break;
-            case HD_BLEND_SUBTRACT:
-               hd_blend_subtract((uint8_t*)&out[j],
-                     (const uint8_t*)&pixel);
-               break;
+            uint32_t pixel = in[i];
+            if (pixel < 0x01000000u)
+               continue;
+            if (brightness != 255)
+               pixel = hd_adjust_brightness(pixel, brightness);
+            out[i] = pixel >= 0xFF000000u ? pixel :
+                  hd_blend_alpha(out[i], pixel);
          }
-      }
-      out += screen_width;
-      png += width;
+         break;
+      case HD_BLEND_ADD:
+         if (brightness == 255)
+            for (i = 0; i < n; i++)
+               out[i] = hd_blend_add(out[i], in[i]);
+         else
+            for (i = 0; i < n; i++)
+               out[i] = hd_blend_add(out[i],
+                     hd_adjust_brightness(in[i], brightness));
+         break;
+      case HD_BLEND_SUBTRACT:
+         if (brightness == 255)
+            for (i = 0; i < n; i++)
+               out[i] = hd_blend_subtract(out[i], in[i]);
+         else
+            for (i = 0; i < n; i++)
+               out[i] = hd_blend_subtract(out[i],
+                     hd_adjust_brightness(in[i], brightness));
+         break;
    }
 }
 
@@ -891,52 +875,10 @@ static void hd_on_line_start(int y)
             cfg->min_x = -cfg->scroll_x;
             cfg->max_x = (int32_t)(bmp->width / sc) -
                   (int32_t)bg->left - cfg->scroll_x - 1;
-            /* Cache the source row and draw parameters for the per-pixel
-             * loop. The source column for screen x is
-             * (bg->left + x + scroll_x)*scale; store the base at x==0 so
-             * the draw can index by (x + scroll_x). */
-            cfg->bmp_width  = bmp->width;
             cfg->row = bmp->pixels +
                   (size_t)((bg->top + y + cfg->scroll_y) * sc) *
                      bmp->width +
                   (size_t)((int32_t)bg->left) * sc;
-            cfg->blend_mode = bg->blend_mode;
-            cfg->brightness = bg->brightness;
-            cfg->simple_copy = (uint8_t)(sc == 1 &&
-                  bg->blend_mode == HD_BLEND_ALPHA &&
-                  bg->brightness == 255);
-            /* Translate the source row's non-transparent bitmap-column
-             * extent into screen-x. srcrow[x] in the blit reads bitmap
-             * column (bg->left + scroll_x + x), so a non-transparent
-             * column c maps to screen x = c - bg->left - scroll_x.
-             * Only meaningful for the scale-1 simple_copy path; other
-             * paths leave the full-width default. */
-            cfg->opaque_lo = 0;
-            cfg->opaque_hi = (int32_t)(bmp->width / sc) - 1;
-            if (sc == 1 && bmp->row_min && bmp->row_max)
-            {
-               int32_t srow_s = (int32_t)bg->top + y + cfg->scroll_y;
-               uint32_t srow = (uint32_t)srow_s;
-               if (srow_s < 0 || srow >= bmp->height)
-               {
-                  /* Out of the bitmap: leave full-width default so the
-                   * existing in-range guard governs (should not happen
-                   * given the guard above, but keep it safe). */
-               }
-               else if (bmp->row_min[srow] > bmp->row_max[srow])
-               {
-                  /* Fully transparent source row: nothing to draw. */
-                  cfg->opaque_lo = 1;
-                  cfg->opaque_hi = 0;
-               }
-               else
-               {
-                  cfg->opaque_lo = (int32_t)bmp->row_min[srow] -
-                        (int32_t)bg->left - cfg->scroll_x;
-                  cfg->opaque_hi = (int32_t)bmp->row_max[srow] -
-                        (int32_t)bg->left - cfg->scroll_x;
-               }
-            }
          }
          else
          {
@@ -945,40 +887,6 @@ static void hd_on_line_start(int y)
          }
       }
    }
-}
-
-static INLINE int hd_draw_background_layer(uint8_t cfg_index, uint32_t x,
-      uint32_t *out, uint32_t screen_width)
-{
-   const hd_bg_cfg *cfg = &hd_bg_cfgs[cfg_index];
-   const uint32_t *png;
-   uint32_t pixel;
-
-   if ((int32_t)x < cfg->min_x || (int32_t)x > cfg->max_x)
-      return 0;
-
-   /* Fast path: scale 1, ALPHA blend, no brightness adjust. Most
-    * backgrounds (full-screen backdrops, HUD overlays) are exactly
-    * this, so specialise it to a single load + opaque store/alpha
-    * blend with no inner scale loops and no blend-mode switch. */
-   png = cfg->row + (size_t)((int32_t)x + cfg->scroll_x) * hd.scale;
-   if (cfg->simple_copy)
-   {
-      pixel = *png;
-      if (pixel >= 0xFF000000u)
-         *out = pixel;
-      else if (pixel >= 0x01000000u)
-         hd_blend_alpha((uint8_t*)out, (const uint8_t*)&pixel);
-      return 1;
-   }
-
-   /* General path (scale > 1, non-alpha blend, or brightness). */
-   {
-      const hd_background *bg = &hd.bgs[cfg->priority][cfg->bg_index];
-      hd_draw_custom_background(bg, png, cfg->bmp_width, out,
-            screen_width, hd.scale);
-   }
-   return 1;
 }
 
 /* ---- tile lookup ------------------------------------------------------------ */
@@ -991,10 +899,10 @@ static uint32_t hd_find_live_tile(int32_t first, int is_default, int x,
    do
    {
       const hd_pack_tile *t = &hd.tiles[first];
-      next |= t->force_disable_cache;
+      next |= t->varies;
       if (hd_tile_matches_conditions(t, 0, t->frame_conds, x, y, tile))
       {
-         next |= ((uint32_t)first + 1) << 1;
+         next |= ((uint32_t)first + 1) << 2;
          break;
       }
       first = is_default ? t->next_in_default : t->next_in_key;
@@ -1005,9 +913,9 @@ static uint32_t hd_find_live_tile(int32_t first, int is_default, int x,
 }
 
 /* The first tile that matches in the chain from `first` on, which has
- * conditions. */
+ * conditions. Adds to `varies` whether another pixel can match another. */
 static hd_pack_tile *hd_match_chain(int32_t first, int is_default, int x,
-      int y, const hd_tile_view *tile, int *disable_cache)
+      int y, const hd_tile_view *tile, unsigned *varies)
 {
    hd_live_tile *lives = hd_live_tiles + (is_default ? hd.tile_count : 0);
 
@@ -1019,11 +927,10 @@ static hd_pack_tile *hd_match_chain(int32_t first, int is_default, int x,
 
       if (live->frame != hd_live_frame)
          next = hd_find_live_tile(first, is_default, x, y, tile, live);
-      if (disable_cache && (next & 1))
-         *disable_cache = 1;
-      if (next < 2)
+      *varies |= next & 3;
+      if (next < 4)
          break;
-      t = &hd.tiles[(next >> 1) - 1];
+      t = &hd.tiles[(next >> 2) - 1];
       if (hd_tile_matches_conditions(t, t->frame_conds, t->cond_count, x, y,
                tile))
          return t;
@@ -1033,7 +940,7 @@ static hd_pack_tile *hd_match_chain(int32_t first, int is_default, int x,
 }
 
 static hd_pack_tile *hd_get_matching_tile(uint32_t x, uint32_t y,
-      hd_tile_view *tile, int *disable_cache)
+      hd_tile_view *tile, unsigned *varies)
 {
    hd_tile_key key;
    int32_t first;
@@ -1091,19 +998,19 @@ static hd_pack_tile *hd_get_matching_tile(uint32_t x, uint32_t y,
 walk:
    if (!hd.tiles[first].cond_count)
       return &hd.tiles[first];
-   return hd_match_chain(first, 0, (int)x, (int)y, tile, disable_cache);
+   return hd_match_chain(first, 0, (int)x, (int)y, tile, varies);
 
 walk_default:
    if (!hd.tiles[first].cond_count)
       return &hd.tiles[first];
-   return hd_match_chain(first, 1, (int)x, (int)y, tile, disable_cache);
+   return hd_match_chain(first, 1, (int)x, (int)y, tile, varies);
 }
 
 static hd_pack_tile *hd_get_cached_matching_tile(uint32_t x, uint32_t y,
       hd_tile_view *tile)
 {
    hd_pack_tile *result;
-   int disable_cache = 0;
+   unsigned varies = 0;
 
    if (((hd_scroll_x_line + (int32_t)x) & 0x07) == 0)
       hd_use_cached_tile = 0;
@@ -1111,8 +1018,8 @@ static hd_pack_tile *hd_get_cached_matching_tile(uint32_t x, uint32_t y,
    if (hd_use_cached_tile)
       return hd_cached_tile;
 
-   result = hd_get_matching_tile(x, y, tile, &disable_cache);
-   if (!disable_cache && hd_cache_enabled)
+   result = hd_get_matching_tile(x, y, tile, &varies);
+   if (!(varies & HD_VARIES_BACKGROUND) && hd_cache_enabled)
    {
       hd_cached_tile = result;
       hd_use_cached_tile = 1;
@@ -1338,18 +1245,10 @@ static void hd_process_additional_sprites(void)
    }
 }
 
-/* ---- per-pixel composition ------------------------------------------------- */
+/* ---- composition ----------------------------------------------------------- */
 
-/* Blit one background-layer group across a scanline in tight per-layer
- * span loops instead of per-pixel-per-layer calls. For each active
- * layer in the group we walk only its in-range [min_x, max_x] and, for
- * the common simple_copy case (scale 1, ALPHA blend, full brightness),
- * do a single load + opaque store or alpha blend. The general path
- * (scale > 1, additive/subtractive blend, or brightness) defers to the
- * per-pixel hd_draw_background_layer so its exact semantics are
- * preserved. If hb is non-NULL, hb[x] is set to 1 for every pixel any
- * layer draws over (matching the old has_background accumulation).
- * line_out points at x==0 of the scanline. */
+/* Draw one group of background layers over a line. `hb`, if not NULL, is
+ * set for every pixel a layer reaches, transparent or not. */
 static void hd_blit_bg_group(int group, uint32_t *line_out,
       uint32_t screen_width, uint8_t *hb)
 {
@@ -1359,11 +1258,12 @@ static void hd_blit_bg_group(int group, uint32_t *line_out,
 
    for (i = 0; i < count; i++)
    {
-      const hd_bg_cfg *cfg =
-            &hd_bg_cfgs[group * HD_PRIO_PER_LAYER + i];
+      const hd_bg_cfg *cfg = &hd_bg_cfgs[group * HD_PRIO_PER_LAYER + i];
+      const hd_background *bg;
+      const hd_bitmap *bmp;
       int32_t lo = cfg->min_x;
       int32_t hi = cfg->max_x;
-      int32_t x;
+      uint32_t first, n, r;
 
       if (lo < 0)
          lo = 0;
@@ -1371,68 +1271,60 @@ static void hd_blit_bg_group(int group, uint32_t *line_out,
          hi = (int32_t)HD_SCREEN_WIDTH - 1;
       if (lo > hi)
          continue;
+      if (hb)
+         memset(hb + lo, 1, hi - lo + 1);
 
-      if (cfg->simple_copy)
+      bg    = &hd.bgs[cfg->priority][cfg->bg_index];
+      bmp   = &hd.bg_bitmaps[bg->bitmap_index];
+      first = (uint32_t)(lo + cfg->scroll_x) * scale;
+      n     = (uint32_t)(hi - lo + 1) * scale;
+      for (r = 0; r < scale; r++)
       {
-         const uint32_t *srcrow = cfg->row + cfg->scroll_x;
-         /* Clip the actual draw to the source row's non-transparent
-          * extent: pixels outside [opaque_lo, opaque_hi] are guaranteed
-          * transparent (alpha 0) and would be a no-op, so skip the
-          * load/compare entirely. has_background coverage (hb) still
-          * spans the full in-range [lo, hi] because the old per-pixel
-          * path returned "drawn" for any in-range pixel regardless of
-          * transparency - output is therefore unchanged. */
-         int32_t dlo = lo;
-         int32_t dhi = hi;
-         if (cfg->opaque_lo > dlo)
-            dlo = cfg->opaque_lo;
-         if (cfg->opaque_hi < dhi)
-            dhi = cfg->opaque_hi;
-         for (x = dlo; x <= dhi; x++)
+         const uint32_t *in = cfg->row + (size_t)r * bmp->width + first;
+         uint32_t *out      = line_out + (size_t)r * screen_width
+               + lo * scale;
+         uint32_t from      = 0;
+         uint32_t to        = n;
+
+         /* Leave out the row's transparent ends. A transparent pixel
+          * still adds or subtracts 1 above brightness 255. */
+         if (bmp->row_min && (bg->blend_mode == HD_BLEND_ALPHA ||
+                  bg->brightness <= 255))
          {
-            uint32_t pixel = srcrow[x];
-            if (pixel >= 0xFF000000u)
-               line_out[x] = pixel;
-            else if (pixel >= 0x01000000u)
-               hd_blend_alpha((uint8_t*)&line_out[x],
-                     (const uint8_t*)&pixel);
+            size_t at     = (size_t)(in - bmp->pixels);
+            uint32_t line = (uint32_t)(at / bmp->width);
+            uint32_t col  = (uint32_t)(at % bmp->width);
+            uint32_t min  = bmp->row_min[line];
+            uint32_t end  = bmp->row_max[line] + 1;
+            if (min >= end || end <= col)
+               continue;
+            if (min > col)
+               from = min - col;
+            if (to > end - col)
+               to = end - col;
+            if (from >= to)
+               continue;
          }
-         if (hb)
-            for (x = lo; x <= hi; x++)
-               hb[x] = 1;
-      }
-      else
-      {
-         for (x = lo; x <= hi; x++)
-         {
-            hd_draw_background_layer(
-                  (uint8_t)(group * HD_PRIO_PER_LAYER + i),
-                  (uint32_t)x,
-                  line_out + (size_t)x * scale, screen_width);
-            if (hb)
-               hb[x] = 1;
-         }
+         hd_blend_row(bg, in + from, out + from, to - from);
       }
    }
 }
 
-/* Span-based per-line compositor. Reproduces the exact painter's order
- * of the previous per-pixel hd_get_pixels (see the 8 numbered steps
- * below) but pulls each of the four background-layer groups out into a
- * tight per-line span loop instead of a per-pixel-per-layer call. The
- * couplings that made naive extraction unsafe are preserved with two
- * per-line scratch arrays:
- *   - hd_line_has_bg[x]: set while blitting BG groups 0 and 1 (steps 2
- *     and 4); read by the SD-tile fallback (step 5), exactly as the old
- *     has_background local was accumulated and read.
- *   - hd_line_low_bg_spr[x]: the lowest opaque behind-BG sprite index
- *     recorded in the behind-sprite pass (step 3) and read in the
- *     front-sprite pass (step 7), exactly as the old lowest_bg_sprite
- *     local carried between them.
- * The drawing primitives (hd_draw_color/tile/background_layer) are
- * unchanged, so per-pixel output is bit-for-bit identical; only the
- * loop nesting changes. line_out points at the first (x==0) output
- * pixel of scanline y. */
+/* The tile found for a sprite, for its other pixels on the line: one for
+ * each place in the order of a pixel's sprites. */
+typedef struct hd_sprite_match
+{
+   const hd_pack_tile *tile;
+   uint32_t sprite;              /* HD_SPRITE_ID, or HD_NO_SPRITE */
+   uint8_t  replaced;
+} hd_sprite_match;
+
+#define HD_SPRITE_ID(r) (((uint32_t)(r)->addition << 16) | \
+      ((uint32_t)(r)->line << 8) | (r)->rec)
+#define HD_NO_SPRITE    0xFFFFFFFFu
+
+static hd_sprite_match hd_sprite_matches[HD_MAX_SPRITES_PIXEL];
+
 /* Draw the sprites of a pixel that are before (or behind) the background,
  * from the last to the first, down to but not including `low`. Returns
  * the first one that is not transparent, or 999. */
@@ -1445,6 +1337,7 @@ static int hd_draw_sprites(uint32_t x, uint32_t y, hd_line *l, int behind,
    {
       hd_sprite_ref *r = &l->refs[x][k];
       const hd_pack_tile *hd_sprite;
+      hd_sprite_match *m;
       hd_tile_view v;
       int color = r->flags & HD_REF_COLOR;
 
@@ -1453,11 +1346,20 @@ static int hd_draw_sprites(uint32_t x, uint32_t y, hd_line *l, int behind,
          continue;
       if (color)
          first = k;
-      hd_sprite = hd_get_matching_tile(x, y, &v, NULL);
-      if (v.replaced)
+      m = &hd_sprite_matches[k];
+      if (m->sprite != HD_SPRITE_ID(r))
+      {
+         unsigned varies = 0;
+         m->tile     = hd_get_matching_tile(x, y, &v, &varies);
+         m->replaced = v.replaced;
+         m->sprite   = (varies & HD_VARIES_SPRITE) ?
+               HD_NO_SPRITE : HD_SPRITE_ID(r);
+      }
+      hd_sprite = m->tile;
+      if (m->replaced)
          r->flags |= HD_REF_REPLACED;
       if (hd_sprite)
-         hd_draw_tile(&v, hd_sprite, out, screen_width, scale);
+         hd_draw_tile(&v, hd_sprite, 1, out, screen_width, scale);
       else if (color)
          hd_draw_color(hd_palette[v.rec->colors[color]], out,
                screen_width, scale);
@@ -1482,6 +1384,8 @@ static void hd_compose_line(uint32_t y, uint32_t *line_out,
    memset(hd_line_has_bg, 0, sizeof(hd_line_has_bg));
    for (x = 0; x < HD_SCREEN_WIDTH; x++)
       hd_line_low_bg_spr[x] = 999;
+   for (x = 0; x < HD_MAX_SPRITES_PIXEL; x++)
+      hd_sprite_matches[x].sprite = HD_NO_SPRITE;
 
    /* Step 2: BG group 0, blitted per line, recording has_background. */
    hd_blit_bg_group(0, line_out, screen_width, hd_line_has_bg);
@@ -1496,32 +1400,47 @@ static void hd_compose_line(uint32_t y, uint32_t *line_out,
    /* Step 4: BG group 1, blitted per line, updating has_background. */
    hd_blit_bg_group(1, line_out, screen_width, hd_line_has_bg);
 
-   /* Step 5: HD tile, else SD fallback gated by has_background. The tile
-    * match must use the same 8-pixel cache walk as before, so iterate x
-    * ascending and reset the cache exactly as hd_get_cached_matching_tile
-    * expects (it keys off hd_scroll_x_line + x). */
-   for (x = 0; x < HD_SCREEN_WIDTH; x++)
+   /* Step 5: HD tile, else SD fallback gated by has_background. One tile
+    * is found for each 8 pixels, from where hd_scroll_x_line puts them,
+    * unless a condition varies between them. */
+   for (x = 0; x < HD_SCREEN_WIDTH; )
    {
       uint32_t *out = line_out + (size_t)x * scale;
       hd_pack_tile *hd_tile = NULL;
       hd_tile_view v;
+      uint32_t n = 1;
 
       if (hd_view_background(l, x, &v))
       {
          hd_tile = hd_get_cached_matching_tile(x, y, &v);
          if (v.replaced)
             l->bg_replaced[x >> 3] |= (uint8_t)(1 << (x & 7));
+         if (hd_use_cached_tile)
+         {
+            /* As far as the same fetch and the same 8 pixels go. */
+            uint32_t left = 8 - (((uint32_t)hd_scroll_x_line + x) & 7);
+            n = 8 - v.offset_x;
+            if (n > left)
+               n = left;
+            if (n > 8 - (x & 7))
+               n = 8 - (x & 7);
+         }
       }
 
       if (hd_tile)
-         hd_draw_tile(&v, hd_tile, out, screen_width, scale);
+         hd_draw_tile(&v, hd_tile, n, out, screen_width, scale);
       else if (render_original)
       {
-         uint8_t color = l->color[x];
-         if (!hd_line_has_bg[x] || !(color & 0x40))
-            hd_draw_color(hd_palette[color & 0x3F], out,
-                  screen_width, scale);
+         uint32_t i;
+         for (i = 0; i < n; i++)
+         {
+            uint8_t color = l->color[x + i];
+            if (!hd_line_has_bg[x + i] || !(color & 0x40))
+               hd_draw_color(hd_palette[color & 0x3F],
+                     out + (size_t)i * scale, screen_width, scale);
+         }
       }
+      x += n;
    }
 
    /* Step 6: BG group 2, blitted per line. */
