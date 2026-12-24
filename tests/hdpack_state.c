@@ -1,4 +1,4 @@
-/* HD pack state that is not the console's own, with generated NROM and
+/* HD pack behaviour next to the console's own state, with generated NROM and
  * mapper 19 images and packs (no external ROMs). Each case is one image
  * with a pack:
  *
@@ -11,6 +11,9 @@
  *   limit      disableSpriteLimit draws all sprites of a line, though
  *              the core option says to keep the limit
  *   reset      after a reset the pack shows what the PPU does: nothing
+ *   order      of two tiles for the same key the first one is drawn
+ *   malformed  packs with numbers far out of range, or missing, load and
+ *              run, and what they place outside the picture stays there
  *
  * Linux:
  *   cc -std=c89 -pedantic -Wall -O1 \
@@ -511,6 +514,73 @@ static int test_reset(void)
    return bad;
 }
 
+typedef struct
+{
+   const char *lines;
+   unsigned pixels;     /* in the image's colour, after a few frames */
+} pack_case;
+
+static int test_packs(const char *name, const pack_case *list, int count)
+{
+   int i, bad = 0;
+   for (i = 0; i < count; i++)
+   {
+      unsigned n;
+      /* A core that crashes leaves this as the last thing printed. */
+      printf("%s %d\n", name, i);
+      fflush(stdout);
+      if (!write_rom(0, 100, 1) || !write_pack(list[i].lines)
+            || !start_game())
+         return 1;
+      run_frames(6);
+      n = count_image(-1);
+      if (n != list[i].pixels)
+      {
+         printf("FAIL: %s %d: %u pixels, not %u\n", name, i, n,
+               list[i].pixels);
+         bad = 1;
+      }
+      stop_game();
+   }
+   return bad;
+}
+
+static int test_order(void)
+{
+   /* The tile at 9999,9999 is not on the image and draws nothing. */
+   static const pack_case list[] = {
+      { "<img>a.dds\n<tile>0,1,00000000,0,0,1,Y\n"
+        "<tile>0,1,00000000,9999,9999,1,Y\n", 64 },
+      { "<img>a.dds\n<tile>0,1,00000000,9999,9999,1,Y\n"
+        "<tile>0,1,00000000,0,0,1,Y\n", 0 }
+   };
+   return test_packs("order", list, 2);
+}
+
+static int test_malformed(void)
+{
+   static const pack_case list[] = {
+      { "<condition>c,tileAtPosition,30000,30000,1,00000000\n"
+        "[c]<background>a.dds,1\n", 0 },
+      { "<condition>c,spriteAtPosition,-30000,-30000,1,00000000\n"
+        "[c]<background>a.dds,1\n", 0 },
+      { "<condition>c,spriteNearby,2147483647,-2147483647,1,00000000\n"
+        "<img>a.dds\n[c]<tile>0,1,00000000,0,0,1,Y\n", 0 },
+      { "<scale>10\n<background>a.dds,1,0,0,0,0,429496729\n", 0 },
+      { "<background>a.dds,1,1e30,1e30,0,2147483647,2147483647\n", 0 },
+      /* All but the sprite in front of it. */
+      { "<background>a.dds,1,nan,-inf,0\n", 256 * 240 - 64 },
+      { "<img>a.dds\n<tile>0,1,00000000,2147483647,2147483647,1,Y\n", 0 },
+      { "<ver>99\n<img>a.dds\n<tile>1,0,0,0,0,0,0\n", 0 },
+      { "<options>automaticFallbackTiles\n<img>a.dds\n"
+        "<tile>0,10000000,00000000,0,0,1,Y\n"
+        "<tile>0,8000000,00000000,0,0,1,Y\n", 0 },
+      { "<img>a.dds\n<addition>1,00000000,2147483647,-2147483647,2,00000000\n"
+        "<tile>0,2,00000000,0,0,1,Y\n", 0 }
+   };
+   return test_packs("malformed", list, (int)(sizeof(list) / sizeof(list[0])));
+}
+
 int main(int argc, char **argv)
 {
    void *lib;
@@ -549,6 +619,8 @@ int main(int argc, char **argv)
    fail += test_line0();
    fail += test_limit();
    fail += test_reset();
+   fail += test_order();
+   fail += test_malformed();
    remove_files();
    printf("%s\n", fail ? "FAIL" : "PASS");
    return fail != 0;

@@ -285,9 +285,10 @@ static int hd_cond_check_internal(const hd_condition *c, int x, int y,
 
       case HD_COND_TILE_AT_POS:
       {
-         const hd_ppu_tile_info *target =
-               &hd_screen.pixels[c->pixel_offset].tile;
-         return hd_tile_matches_cond(c, target);
+         if (c->pixel_offset < 0)
+            return 0;
+         return hd_tile_matches_cond(c,
+               &hd_screen.pixels[c->pixel_offset].tile);
       }
 
       case HD_COND_TILE_NEARBY:
@@ -301,8 +302,11 @@ static int hd_cond_check_internal(const hd_condition *c, int x, int y,
 
       case HD_COND_SPRITE_AT_POS:
       {
-         const hd_ppu_pixel_info *px = &hd_screen.pixels[c->pixel_offset];
+         const hd_ppu_pixel_info *px;
          int i;
+         if (c->pixel_offset < 0)
+            return 0;
+         px = &hd_screen.pixels[c->pixel_offset];
          for (i = 0; i < px->sprite_count; i++)
          {
             if (hd_tile_matches_cond(c, &px->sprite[i]))

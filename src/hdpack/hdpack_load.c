@@ -74,6 +74,45 @@ static int hd_parse_bool(const char *s)
    return strcmp(s, "Y") == 0;
 }
 
+/* Numbers come from the pack as they are. These keep them where the
+ * renderer's arithmetic cannot overflow; anything past the limit is far
+ * off the picture either way. */
+#define HD_MAX_OFFSET  0xFFFF
+#define HD_MAX_SCROLL  1024.0
+
+static int32_t hd_parse_offset(const char *s)
+{
+   int v = atoi(s);
+   if (v > HD_MAX_OFFSET)
+      return HD_MAX_OFFSET;
+   if (v < -HD_MAX_OFFSET)
+      return -HD_MAX_OFFSET;
+   return v;
+}
+
+static float hd_parse_scroll_ratio(const char *s)
+{
+   double v = atof(s);
+   if (v > HD_MAX_SCROLL)
+      v = HD_MAX_SCROLL;
+   else if (v < -HD_MAX_SCROLL)
+      v = -HD_MAX_SCROLL;
+   else if (v != v)
+      v = 0.0;
+   return (float)v;
+}
+
+/* 255 is unchanged. Packs before version 105 have only 8 bits. */
+static int32_t hd_parse_brightness(const char *s)
+{
+   double v = atof(s) * 255.0;
+   int32_t b;
+   if (!(v > 0.0))
+      return 0;
+   b = v > 65535.0 ? 65535 : (int32_t)v;
+   return hd.version >= 105 ? b : (b & 0xFF);
+}
+
 /* Split a mutable string on commas.  Returns token count. */
 #define HD_MAX_TOKENS 40
 static int hd_split(char *s, char **tokens)
@@ -267,9 +306,9 @@ int32_t hd_map_find(const hd_tile_map *map, const hd_tile_key *key)
    }
 }
 
-/* Insert tile `tile_idx` under `key`, appending to the chain tail so
- * definition order is preserved (Mesen matches conditions in the order
- * the <tile> tags appear). */
+/* Insert tile `tile_idx` under `key`, at the head of its chain. Tiles go
+ * in last to first, so a chain runs in the order the <tile> tags appear,
+ * which is the order Mesen matches conditions in. */
 static void hd_map_insert(hd_tile_map *map, const hd_tile_key *key,
       int32_t tile_idx, int use_default_chain)
 {
@@ -288,20 +327,11 @@ static void hd_map_insert(hd_tile_map *map, const hd_tile_key *key,
       }
       if (hd_tile_key_equal(&e->key, key))
       {
-         int32_t cur = e->first;
-         for (;;)
-         {
-            int32_t next = use_default_chain
-               ? hd.tiles[cur].next_in_default
-               : hd.tiles[cur].next_in_key;
-            if (next < 0)
-               break;
-            cur = next;
-         }
          if (use_default_chain)
-            hd.tiles[cur].next_in_default = tile_idx;
+            hd.tiles[tile_idx].next_in_default = e->first;
          else
-            hd.tiles[cur].next_in_key = tile_idx;
+            hd.tiles[tile_idx].next_in_key = e->first;
+         e->first = tile_idx;
          return;
       }
       idx = (idx + 1) & mask;
@@ -362,6 +392,11 @@ static hd_pack_tile *hd_new_tile(void)
 static hd_condition *hd_new_condition(void)
 {
    hd_condition *c;
+   if (hd.cond_count > 0xFFFF)
+   {
+      hd_parse_error("Too many conditions (max 65536)");
+      return NULL;
+   }
    if (hd.cond_count == hd.cond_alloc)
    {
       uint32_t na = hd.cond_alloc ? hd.cond_alloc * 2 : 32;
@@ -567,6 +602,11 @@ static int hd_process_img(const char *src)
       return 0;
    }
    bmp->name = hd_strdup(src);
+   if (!bmp->name)
+   {
+      free(bmp->file_data);
+      return 0;
+   }
    hd.bitmap_count++;
    return 1;
 }
@@ -614,7 +654,7 @@ static void hd_process_tile(char **tok, int ntok, uint16_t *cond_idx,
 
    if (hd.version < 100)
    {
-      if (ntok < 7)
+      if (ntok < (hd.version > 0 ? 9 : 8))
       {
          hd_parse_error("Tile tag requires more parameters");
          hd.tile_count--;
@@ -675,14 +715,12 @@ static void hd_process_tile(char **tok, int ntok, uint16_t *cond_idx,
       }
    }
 
-   if (hd.version >= 105)
-      tile->brightness = (int32_t)(atof(tok[index]) * 255.0);
-   else if (hd.version > 0)
-      tile->brightness = (uint8_t)(atof(tok[index]) * 255.0);
-   else
-      tile->brightness = 255;
+   tile->brightness = 255;
    if (hd.version > 0)
+   {
+      tile->brightness = hd_parse_brightness(tok[index]);
       index++;
+   }
 
    tile->default_tile = (uint8_t)hd_parse_bool(tok[index]); index++;
 
@@ -691,7 +729,7 @@ static void hd_process_tile(char **tok, int ntok, uint16_t *cond_idx,
 
    if (hd.version < 100)
    {
-      if (ntok >= 24)
+      if (ntok >= index + 16)
       {
          int k;
          for (k = 0; k < 16; k++)
@@ -832,12 +870,16 @@ static void hd_process_condition(char **tok, int ntok, int inverted)
          c->use_cache = (type == HD_COND_TILE_AT_POS ||
                type == HD_COND_SPRITE_AT_POS) ? 1 : 0;
 
-         x = atoi(tok[index]); index++;
-         y = atoi(tok[index]); index++;
+         x = hd_parse_offset(tok[index]); index++;
+         y = hd_parse_offset(tok[index]); index++;
          token = tok[index]; index++;
          c->tile_x = x;
          c->tile_y = y;
          c->pixel_offset = (y * 256) + x;
+         /* A place outside the picture never matches. */
+         if (c->use_cache && (c->pixel_offset < 0 ||
+                  c->pixel_offset >= HD_PIXEL_COUNT))
+            c->pixel_offset = -1;
          if (strlen(token) == 32)
          {
             int k;
@@ -1070,16 +1112,18 @@ static void hd_process_background(char **tok, int ntok, uint16_t *cond_idx,
          return;
       }
       bmp->name = hd_strdup(tok[0]);
+      if (!bmp->name)
+      {
+         free(bmp->file_data);
+         return;
+      }
       bmp_idx = (int32_t)hd.bg_bitmap_count;
       hd.bg_bitmap_count++;
    }
 
    memset(&bg, 0, sizeof(bg));
    bg.bitmap_index = (uint32_t)bmp_idx;
-   if (hd.version >= 105)
-      bg.brightness = (int32_t)(atof(tok[1]) * 255.0);
-   else
-      bg.brightness = (uint8_t)(atof(tok[1]) * 255.0);
+   bg.brightness = hd_parse_brightness(tok[1]);
    bg.h_scroll_ratio = 0;
    bg.v_scroll_ratio = 0;
    bg.priority = 10;
@@ -1113,9 +1157,9 @@ static void hd_process_background(char **tok, int ntok, uint16_t *cond_idx,
    {
       if (hd.version < 101)
          hd_parse_error("This feature requires version 101+ of HD Packs");
-      bg.h_scroll_ratio = (float)atof(tok[2]);
+      bg.h_scroll_ratio = hd_parse_scroll_ratio(tok[2]);
       if (ntok > 3)
-         bg.v_scroll_ratio = (float)atof(tok[3]);
+         bg.v_scroll_ratio = hd_parse_scroll_ratio(tok[3]);
       if (ntok > 4)
       {
          if (hd.version < 102)
@@ -1135,11 +1179,11 @@ static void hd_process_background(char **tok, int ntok, uint16_t *cond_idx,
       }
       if (ntok > 6)
       {
-         int l, t;
+         int32_t l, t;
          if (hd.version < 105)
             hd_parse_error("This feature requires version 105+ of HD Packs");
-         l = atoi(tok[5]);
-         t = atoi(tok[6]);
+         l = hd_parse_offset(tok[5]);
+         t = hd_parse_offset(tok[6]);
          bg.left = (uint32_t)(l < 0 ? 0 : l);
          bg.top = (uint32_t)(t < 0 ? 0 : t);
       }
@@ -1196,8 +1240,8 @@ static void hd_process_addition(char **tok, int ntok)
    memset(a, 0, sizeof(*a));
 
    hd_read_tile_data(&a->original, tok[0], tok[1]);
-   a->offset_x = atoi(tok[2]);
-   a->offset_y = atoi(tok[3]);
+   a->offset_x = hd_parse_offset(tok[2]);
+   a->offset_y = hd_parse_offset(tok[3]);
    hd_read_tile_data(&a->additional, tok[4], tok[5]);
    a->ignore_palette = 0;
    if (ntok >= 7)
@@ -1418,7 +1462,7 @@ static int hd_build_tile_maps(void)
       return 0;
    if (!hd_map_alloc(&hd.default_map, hd.tile_count ? hd.tile_count : 1))
       return 0;
-   for (i = 0; i < hd.tile_count; i++)
+   for (i = hd.tile_count; i-- > 0; )
    {
       hd_pack_tile *t = &hd.tiles[i];
       hd_map_insert(&hd.tile_map, &t->key, (int32_t)i, 0);
@@ -1732,8 +1776,7 @@ void HDNes_PostLoadInit(void)
             for (j = 0; j < hd.tile_count; j++)
             {
                int32_t ti = hd.tiles[j].key.tile_index;
-               if (ti < 0 || ti == t || (uint32_t)(ti * 16 + 16) >
-                     (uint32_t)chr_bytes)
+               if (ti < 0 || ti == t || ti >= tile_count)
                   continue;
                if (memcmp(VROM + ti * 16, td, 16) == 0)
                {
