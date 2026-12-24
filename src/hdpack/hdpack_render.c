@@ -360,7 +360,7 @@ static int hd_tile_matches_conditions(const hd_pack_tile *t, int x, int y,
    return 1;
 }
 
-/* ---- lazy tile pixel-data init ----------------------------------------- */
+/* ---- images ------------------------------------------------------------- */
 
 static void hd_tile_update_flags(hd_pack_tile *t)
 {
@@ -380,41 +380,141 @@ static void hd_tile_update_flags(hd_pack_tile *t)
    }
 }
 
-static void hd_tile_init(hd_pack_tile *t)
+/* Tiles by sheet, then by where they are cut from it. */
+static int hd_tile_rect_cmp(const void *a, const void *b)
 {
-   hd_bitmap *bmp = &hd.bitmaps[t->bitmap_index];
-   size_t count = (size_t)t->width * t->height;
+   const hd_pack_tile *ta = *(const hd_pack_tile * const *)a;
+   const hd_pack_tile *tb = *(const hd_pack_tile * const *)b;
+   if (ta->bitmap_index != tb->bitmap_index)
+      return ta->bitmap_index < tb->bitmap_index ? -1 : 1;
+   if (ta->y != tb->y)
+      return ta->y < tb->y ? -1 : 1;
+   if (ta->x != tb->x)
+      return ta->x < tb->x ? -1 : 1;
+   if (ta->height != tb->height)
+      return ta->height < tb->height ? -1 : 1;
+   if (ta->width != tb->width)
+      return ta->width < tb->width ? -1 : 1;
+   return 0;
+}
 
-   t->need_init = 0;
-   t->hd_data = (uint32_t*)calloc(count, sizeof(uint32_t));
-   if (!t->hd_data)
+static int hd_tile_fits(const hd_pack_tile *t, const hd_bitmap *bmp)
+{
+   size_t total = (size_t)bmp->width * bmp->height;
+   size_t offset, span;
+   if (!t->width || !t->height || t->y >= bmp->height ||
+         t->height > bmp->height || t->x >= total || t->width > total)
+      return 0;
+   offset = (size_t)t->y * bmp->width + t->x;
+   span   = (size_t)(t->height - 1) * bmp->width + t->width;
+   return span <= total && offset <= total - span;
+}
+
+/* Replace a decoded sheet by the `count` sorted tiles cut from it, one
+ * after another. Drawing a pixel reads a few rows of one tile; packed,
+ * those rows are neighbours in the cache, while in the sheet they are a
+ * sheet's width apart. Tiles cut from the same place share one copy. */
+static void hd_sheet_cut(hd_bitmap *bmp, hd_pack_tile **tiles,
+      uint32_t count)
+{
+   uint32_t *block = NULL;
+   uint32_t *out;
+   size_t pixels = 0;
+   uint32_t i;
+   const hd_pack_tile *last = NULL;
+
+   for (i = 0; i < count; i++)
    {
-      static uint32_t hd_null_tile = 0;
-      t->hd_data = &hd_null_tile;
-      t->width = 1;
-      t->height = 1;
-      t->fully_transparent = 1;
-      t->blank = 1;
-      return;
+      if (!hd_tile_fits(tiles[i], bmp))
+         continue;
+      if (!last || hd_tile_rect_cmp(&last, &tiles[i]))
+         pixels += (size_t)tiles[i]->width * tiles[i]->height;
+      last = tiles[i];
+   }
+   if (pixels && pixels <= (size_t)-1 / sizeof(uint32_t))
+   {
+      block = (uint32_t*)malloc(pixels * sizeof(uint32_t));
+      if (!block)
+         hd_log("Out of memory for the tiles of %s", bmp->name);
    }
 
-   if (hd_bitmap_init(bmp))
+   out  = block;
+   last = NULL;
+   for (i = 0; block && i < count; i++)
    {
-      uint32_t offset = t->y * bmp->width + t->x;
-      if ((size_t)offset + ((size_t)(t->height - 1) * bmp->width) +
-            t->width <= (size_t)bmp->width * bmp->height)
+      hd_pack_tile *t = tiles[i];
+      if (!hd_tile_fits(t, bmp))
+         continue;
+      if (last && !hd_tile_rect_cmp(&last, &t))
+         t->hd_data = last->hd_data;
+      else
       {
+         const uint32_t *in = bmp->pixels + (size_t)t->y * bmp->width + t->x;
          uint32_t y;
+         t->hd_data = out;
          for (y = 0; y < t->height; y++)
          {
-            memcpy(t->hd_data + (size_t)y * t->width,
-                  bmp->pixels + offset, t->width * sizeof(uint32_t));
-            offset += bmp->width;
+            memcpy(out, in, t->width * sizeof(uint32_t));
+            out += t->width;
+            in  += bmp->width;
          }
       }
+      hd_tile_update_flags(t);
+      last = t;
    }
 
-   hd_tile_update_flags(t);
+   free(bmp->pixels);
+   bmp->pixels = block;
+}
+
+/* Decode every image the pack draws from, while the game loads: nothing
+ * may be decoded or allocated once it runs. Sheets are decoded one at a
+ * time, so only one is ever held whole. */
+int hd_render_load_images(void)
+{
+   hd_pack_tile **order;
+   uint32_t i, n;
+
+   if (hd.tile_count)
+   {
+      order = (hd_pack_tile**)malloc(hd.tile_count * sizeof(*order));
+      if (!order)
+         return 0;
+      for (i = 0; i < hd.tile_count; i++)
+      {
+         hd_pack_tile *t      = &hd.tiles[i];
+         t->hd_data           = NULL;
+         t->blank             = 1;
+         t->has_transparent   = 1;
+         t->fully_transparent = 1;
+         order[i]             = t;
+      }
+      qsort(order, hd.tile_count, sizeof(*order), hd_tile_rect_cmp);
+      for (i = 0; i < hd.tile_count; i += n)
+      {
+         uint32_t index = order[i]->bitmap_index;
+         for (n = 1; i + n < hd.tile_count; n++)
+            if (order[i + n]->bitmap_index != index)
+               break;
+         if (index < hd.bitmap_count && hd_bitmap_decode(&hd.bitmaps[index]))
+            hd_sheet_cut(&hd.bitmaps[index], &order[i], n);
+      }
+      free(order);
+   }
+   for (i = 0; i < hd.bg_bitmap_count; i++)
+   {
+      if (hd_bitmap_decode(&hd.bg_bitmaps[i]) && hd.scale == 1)
+         hd_bitmap_find_extents(&hd.bg_bitmaps[i]);
+   }
+   /* A sheet no tile is cut from still holds its file. */
+   for (i = 0; i < hd.bitmap_count; i++)
+   {
+      if (hd.bitmaps[i].file_data)
+         free(hd.bitmaps[i].file_data);
+      hd.bitmaps[i].file_data = NULL;
+      hd.bitmaps[i].file_size = 0;
+   }
+   return 1;
 }
 
 /* ---- colour helpers ------------------------------------------------------ */
@@ -489,7 +589,6 @@ static void hd_draw_tile(const hd_ppu_tile_info *tile_info,
 
    if (hd_tile->fully_transparent)
       return;
-   /* fallback dummy tile from failed alloc */
    if (hd_tile->width != tile_width)
       return;
 
@@ -553,14 +652,9 @@ static void hd_draw_tile(const hd_ppu_tile_info *tile_info,
 /* ---- custom backgrounds ---------------------------------------------------- */
 
 static void hd_draw_custom_background(const hd_background *bg,
-      uint32_t *out, uint32_t x, uint32_t y, uint32_t screen_width,
-      uint32_t scale)
+      const uint32_t *png, uint32_t width, uint32_t *out,
+      uint32_t screen_width, uint32_t scale)
 {
-   hd_bitmap *bmp = &hd.bg_bitmaps[bg->bitmap_index];
-   uint32_t width = bmp->width;
-   const uint32_t *png = bmp->pixels +
-         (size_t)((bg->top + y) * scale) * width +
-         (size_t)((bg->left + x) * scale);
    uint32_t i, j;
 
    for (i = 0; i < scale; i++)
@@ -642,7 +736,7 @@ static void hd_on_line_start(int y)
             continue;
          bg = &hd.bgs[cfg->priority][cfg->bg_index];
          bmp = &hd.bg_bitmaps[bg->bitmap_index];
-         if (!hd_bitmap_init(bmp))
+         if (!bmp->pixels)
          {
             cfg->min_x = -1;
             cfg->max_x = -1;
@@ -716,7 +810,7 @@ static void hd_on_line_start(int y)
 }
 
 static INLINE int hd_draw_background_layer(uint8_t cfg_index, uint32_t x,
-      uint32_t y, uint32_t *out, uint32_t screen_width)
+      uint32_t *out, uint32_t screen_width)
 {
    const hd_bg_cfg *cfg = &hd_bg_cfgs[cfg_index];
    const uint32_t *png;
@@ -729,7 +823,7 @@ static INLINE int hd_draw_background_layer(uint8_t cfg_index, uint32_t x,
     * backgrounds (full-screen backdrops, HUD overlays) are exactly
     * this, so specialise it to a single load + opaque store/alpha
     * blend with no inner scale loops and no blend-mode switch. */
-   png = cfg->row + (size_t)((int32_t)x + cfg->scroll_x);
+   png = cfg->row + (size_t)((int32_t)x + cfg->scroll_x) * hd.scale;
    if (cfg->simple_copy)
    {
       pixel = *png;
@@ -743,8 +837,8 @@ static INLINE int hd_draw_background_layer(uint8_t cfg_index, uint32_t x,
    /* General path (scale > 1, non-alpha blend, or brightness). */
    {
       const hd_background *bg = &hd.bgs[cfg->priority][cfg->bg_index];
-      hd_draw_custom_background(bg, out, x + cfg->scroll_x,
-            y + cfg->scroll_y, screen_width, hd.scale);
+      hd_draw_custom_background(bg, png, cfg->bmp_width, out,
+            screen_width, hd.scale);
    }
    return 1;
 }
@@ -800,11 +894,7 @@ static hd_pack_tile *hd_get_matching_tile(uint32_t x, uint32_t y,
       if (disable_cache && t->force_disable_cache)
          *disable_cache = 1;
       if (hd_tile_matches_conditions(t, (int)x, (int)y, tile))
-      {
-         if (t->need_init)
-            hd_tile_init(t);
          return t;
-      }
       first = t->next_in_key;
    }
    return NULL;
@@ -816,11 +906,7 @@ walk_default:
       if (disable_cache && t->force_disable_cache)
          *disable_cache = 1;
       if (hd_tile_matches_conditions(t, (int)x, (int)y, tile))
-      {
-         if (t->need_init)
-            hd_tile_init(t);
          return t;
-      }
       first = t->next_in_default;
    }
    return NULL;
@@ -1070,7 +1156,7 @@ static void hd_process_additional_sprites(void)
  * preserved. If hb is non-NULL, hb[x] is set to 1 for every pixel any
  * layer draws over (matching the old has_background accumulation).
  * line_out points at x==0 of the scanline. */
-static void hd_blit_bg_group(int group, uint32_t *line_out, uint32_t y,
+static void hd_blit_bg_group(int group, uint32_t *line_out,
       uint32_t screen_width, uint8_t *hb)
 {
    uint32_t scale = hd.scale;
@@ -1127,7 +1213,7 @@ static void hd_blit_bg_group(int group, uint32_t *line_out, uint32_t y,
          {
             hd_draw_background_layer(
                   (uint8_t)(group * HD_PRIO_PER_LAYER + i),
-                  (uint32_t)x, y,
+                  (uint32_t)x,
                   line_out + (size_t)x * scale, screen_width);
             if (hb)
                hb[x] = 1;
@@ -1176,7 +1262,7 @@ static void hd_compose_line(uint32_t y, uint32_t *line_out,
    }
 
    /* Step 2: BG group 0, blitted per line, recording has_background. */
-   hd_blit_bg_group(0, line_out, y, screen_width, hd_line_has_bg);
+   hd_blit_bg_group(0, line_out, screen_width, hd_line_has_bg);
 
    /* Step 3: behind-background sprites, per pixel. Records the lowest
     * opaque behind-BG sprite index into hd_line_low_bg_spr[x]. */
@@ -1209,7 +1295,7 @@ static void hd_compose_line(uint32_t y, uint32_t *line_out,
    }
 
    /* Step 4: BG group 1, blitted per line, updating has_background. */
-   hd_blit_bg_group(1, line_out, y, screen_width, hd_line_has_bg);
+   hd_blit_bg_group(1, line_out, screen_width, hd_line_has_bg);
 
    /* Step 5: HD tile, else SD fallback gated by has_background. The tile
     * match must use the same 8-pixel cache walk as before, so iterate x
@@ -1235,7 +1321,7 @@ static void hd_compose_line(uint32_t y, uint32_t *line_out,
    }
 
    /* Step 6: BG group 2, blitted per line. */
-   hd_blit_bg_group(2, line_out, y, screen_width, NULL);
+   hd_blit_bg_group(2, line_out, screen_width, NULL);
 
    /* Step 7: front (above-background) sprites, gated by the recorded
     * lowest_bg_sprite for this pixel. */
@@ -1266,7 +1352,7 @@ static void hd_compose_line(uint32_t y, uint32_t *line_out,
    }
 
    /* Step 8: BG group 3, blitted per line. */
-   hd_blit_bg_group(3, line_out, y, screen_width, NULL);
+   hd_blit_bg_group(3, line_out, screen_width, NULL);
 }
 
 static void hd_process_grayscale_emphasis(int line, uint32_t *out,

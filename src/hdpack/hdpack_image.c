@@ -1,4 +1,5 @@
-/* Lazy image decode for HD pack tile sheets and backgrounds.
+/* Image decode for HD pack tile sheets and backgrounds, done once
+ * while the game loads.
  *
  * All decoding goes through libretro-common: rpng for .png, rdds for
  * .dds (uncompressed + BC-compressed), rwebp for .webp (VP8L and VP8).
@@ -126,22 +127,17 @@ static int hd_decode_webp(const uint8_t *data, size_t size,
    return ret;
 }
 
-int hd_bitmap_init(hd_bitmap *bmp)
+int hd_bitmap_decode(hd_bitmap *bmp)
 {
    uint32_t *pixels = NULL;
    unsigned width = 0;
    unsigned height = 0;
    int ok = 0;
 
-   if (bmp->init_done)
-      return !bmp->failed;
-   bmp->init_done = 1;
-
+   if (bmp->pixels)
+      return 1;
    if (!bmp->file_data || !bmp->file_size)
-   {
-      bmp->failed = 1;
       return 0;
-   }
 
    if (hd_str_iends_with(bmp->name, ".png"))
       ok = hd_decode_png(bmp->file_data, bmp->file_size, &pixels,
@@ -182,7 +178,6 @@ int hd_bitmap_init(hd_bitmap *bmp)
       hd_log("Image file %s is invalid.", bmp->name ? bmp->name : "?");
       if (pixels)
          free(pixels);
-      bmp->failed = 1;
       return 0;
    }
 
@@ -190,36 +185,23 @@ int hd_bitmap_init(hd_bitmap *bmp)
    bmp->pixels = pixels;
    bmp->width = width;
    bmp->height = height;
+   return 1;
+}
 
-   /* Precompute the per-row non-transparent extent so the background
-    * span blit can skip transparent runs. A pixel is transparent iff
-    * its premultiplied ARGB is 0 (alpha 0). Failure to allocate is not
-    * fatal: the blit falls back to scanning the whole row. */
-   bmp->row_min = (uint32_t*)malloc((size_t)height * sizeof(uint32_t));
-   bmp->row_max = (uint32_t*)malloc((size_t)height * sizeof(uint32_t));
-   if (bmp->row_min && bmp->row_max)
-   {
-      uint32_t r, c;
-      const uint32_t *p = pixels;
-      for (r = 0; r < height; r++)
-      {
-         uint32_t mn = width;
-         uint32_t mx = 0;
-         for (c = 0; c < width; c++)
-         {
-            if (p[c])
-            {
-               if (c < mn)
-                  mn = c;
-               mx = c;
-            }
-         }
-         bmp->row_min[r] = mn;
-         bmp->row_max[r] = mx;
-         p += width;
-      }
-   }
-   else
+/* Find each row's non-transparent extent so the background span blit can
+ * skip transparent runs. A pixel is transparent iff its premultiplied
+ * ARGB is 0 (alpha 0). Failure to allocate is not fatal: the blit falls
+ * back to scanning the whole row. */
+void hd_bitmap_find_extents(hd_bitmap *bmp)
+{
+   uint32_t r, c;
+   const uint32_t *p = bmp->pixels;
+
+   if (!p || bmp->row_min)
+      return;
+   bmp->row_min = (uint32_t*)malloc((size_t)bmp->height * sizeof(uint32_t));
+   bmp->row_max = (uint32_t*)malloc((size_t)bmp->height * sizeof(uint32_t));
+   if (!bmp->row_min || !bmp->row_max)
    {
       if (bmp->row_min)
          free(bmp->row_min);
@@ -227,8 +209,25 @@ int hd_bitmap_init(hd_bitmap *bmp)
          free(bmp->row_max);
       bmp->row_min = NULL;
       bmp->row_max = NULL;
+      return;
    }
-   return 1;
+   for (r = 0; r < bmp->height; r++)
+   {
+      uint32_t mn = bmp->width;
+      uint32_t mx = 0;
+      for (c = 0; c < bmp->width; c++)
+      {
+         if (p[c])
+         {
+            if (c < mn)
+               mn = c;
+            mx = c;
+         }
+      }
+      bmp->row_min[r] = mn;
+      bmp->row_max[r] = mx;
+      p += bmp->width;
+   }
 }
 
 void hd_bitmap_free(hd_bitmap *bmp)

@@ -150,13 +150,12 @@ typedef struct hd_condition
 typedef struct hd_bitmap
 {
    char     *name;
-   uint8_t  *file_data;          /* raw file bytes until first decode */
+   uint8_t  *file_data;          /* raw file bytes until decoded   */
    size_t    file_size;
-   uint32_t *pixels;             /* premultiplied ARGB after decode */
+   uint32_t *pixels;             /* premultiplied ARGB, NULL if invalid;
+                                  * for a sheet, its tiles one by one */
    uint32_t  width;
    uint32_t  height;
-   uint8_t   init_done;
-   uint8_t   failed;
    /* Per-row non-transparent extent in *bitmap* pixel columns (0-based),
     * computed once at decode. row_min[r] is the first column with a
     * non-zero pixel and row_max[r] the last; row_min[r] > row_max[r]
@@ -186,9 +185,8 @@ typedef struct hd_pack_tile
    uint16_t  cond_count;
    uint8_t   force_disable_cache;
 
-   /* lazily initialised HD pixel data */
-   uint32_t *hd_data;            /* width * height ARGB */
-   uint8_t   need_init;
+   const uint32_t *hd_data;      /* width * height ARGB, lent by the tile's
+                                  * sheet; NULL when it draws nothing */
    uint8_t   blank;
    uint8_t   has_transparent;
    uint8_t   fully_transparent;
@@ -244,6 +242,7 @@ typedef struct hd_track
    int32_t  id;                  /* album * 256 + track */
    char    *path;
    uint32_t loop_position;       /* BGM only */
+   int32_t  source;              /* loaded audio file, -1 if unusable */
 } hd_track;
 
 typedef struct hd_patch
@@ -332,7 +331,8 @@ extern hd_pack hd;
 extern hd_screen_info hd_screen;
 
 /* hdpack_image.c */
-int  hd_bitmap_init(hd_bitmap *bmp);          /* lazy decode; 1 on ok */
+int  hd_bitmap_decode(hd_bitmap *bmp);        /* 1 on ok */
+void hd_bitmap_find_extents(hd_bitmap *bmp);
 void hd_bitmap_free(hd_bitmap *bmp);
 
 /* hdpack_load.c helpers shared with other units */
@@ -346,6 +346,7 @@ int32_t hd_map_find(const hd_tile_map *map, const hd_tile_key *key);
 /* hdpack_render.c */
 int  hd_render_init(void);
 void hd_render_free(void);
+int  hd_render_load_images(void);
 
 /* hdpack_ppu.c */
 int  hd_ppu_init(void);

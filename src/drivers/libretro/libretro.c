@@ -3515,10 +3515,7 @@ void retro_run(void)
    stereo_filter_apply(sound, ssize);
 #ifdef HAVE_HDPACK
    if (hdnes_active)
-   {
-      HDNes_AudioStateSync();
       HDNes_MixAudio(sound, (size_t)ssize, sndsamplerate);
-   }
 #endif
    audio_batch_cb((const int16_t*)sound, ssize);
 }
@@ -3541,12 +3538,17 @@ bool retro_serialize(void *data, size_t size)
    if (!data || size != retro_serialize_size())
       return false;
 
+#ifdef HAVE_HDPACK
+   HDNes_AudioPreSave();
+#endif
    FCEUSS_Save_Mem(data, size);
    return true;
 }
 
 bool retro_unserialize(const void * data, size_t size)
 {
+   bool ret;
+
    /* Cannot load state while Game Genie
     * screen is open */
    if (geniestage == 1)
@@ -3565,7 +3567,14 @@ bool retro_unserialize(const void * data, size_t size)
    if (!data || size < 16 || size > retro_serialize_size() * 4)
       return false;
 
-   return FCEUSS_Load_Mem(data, size) != 0;
+#ifdef HAVE_HDPACK
+   HDNes_AudioPreLoad();
+   ret = FCEUSS_Load_Mem(data, size) != 0;
+   HDNes_AudioPostLoad(ret);
+#else
+   ret = FCEUSS_Load_Mem(data, size) != 0;
+#endif
+   return ret;
 }
 
 static int checkGG(char c)
@@ -4313,7 +4322,10 @@ bool retro_load_game(const struct retro_game_info *info)
       {
          HDNes_InstallAudioHandlers();
          if (HDNes_HasAudio())
+         {
             AddExState(&hdnes_audio_ss, sizeof(hdnes_audio_ss), 0, "HDAU");
+            AddExState(hdnes_audio_voices, sizeof(hdnes_audio_voices), 0, "HDAV");
+         }
       }
       hd_pack_pending = 0;
    }

@@ -46,7 +46,7 @@ extern int hdnes_active;
 /* ---- lifecycle (libretro.c) ------------------------------------- */
 
 /* Parse <system_dir>/HdPacks/<rom base name>/hires.txt.  Only file
- * parsing and raw file loads happen here (image decode is lazy), so it
+ * parsing and raw image loads happen here, so it
  * is safe to call before FCEUI_LoadGame.  Returns 1 when a pack was
  * successfully loaded. */
 int HDNes_LoadPack(const char *system_dir, const char *rom_path);
@@ -57,8 +57,9 @@ int HDNes_LoadPack(const char *system_dir, const char *rom_path);
 int HDNes_PackLoaded(void);
 
 /* Must be called after FCEUI_LoadGame succeeded: resolves CHR ROM
- * information, fallback tiles, sprite-limit option and allocates the
- * screen-info buffers. */
+ * information, fallback tiles, sprite-limit option, allocates the
+ * screen-info buffers, decodes the images and loads the audio files:
+ * a running game neither allocates nor reads a file. */
 void HDNes_PostLoadInit(void);
 
 void HDNes_Unload(void);
@@ -96,9 +97,13 @@ void HDNes_InstallAudioHandlers(void);
  * stereo pairs packed into int32 slots, `frames` pairs). */
 void HDNes_MixAudio(int32_t *stereo_packed, size_t frames, unsigned out_rate);
 
-/* Detect savestate loads of the HD audio register block and resume the
- * saved BGM track/offset.  Called once per retro_run. */
-void HDNes_AudioStateSync(void);
+/* Around the savestate calls: PreSave writes what the voices are doing
+ * into the serialized blocks, PreLoad marks them unread and PostLoad puts
+ * the voices where the loaded state had them. A state made before the
+ * voice block existed resumes the BGM alone. */
+void HDNes_AudioPreSave(void);
+void HDNes_AudioPreLoad(void);
+void HDNes_AudioPostLoad(int loaded);
 
 /* Serialized HD audio register block, registered with AddExState from
  * libretro.c after game load. */
@@ -113,6 +118,12 @@ typedef struct hdnes_audio_state
 } hdnes_audio_state;
 
 extern hdnes_audio_state hdnes_audio_ss;
+
+/* Every voice, packed little-endian: 4 bytes of flags, then BGM and the
+ * 16 SFX voices. */
+#define HDNES_VOICE_BYTES  36
+#define HDNES_VOICES_BYTES (4 + 17 * HDNES_VOICE_BYTES)
+extern uint8_t hdnes_audio_voices[HDNES_VOICES_BYTES];
 
 /* ---- PPU hooks (ppu.c / pputile.h) -------------------------------- */
 

@@ -356,7 +356,6 @@ static hd_pack_tile *hd_new_tile(void)
    memset(t, 0, sizeof(*t));
    t->next_in_key = -1;
    t->next_in_default = -1;
-   t->need_init = 1;
    return t;
 }
 
@@ -1794,7 +1793,7 @@ void HDNes_PostLoadInit(void)
       }
    }
 
-   if (!hd_ppu_init() || !hd_render_init())
+   if (!hd_ppu_init() || !hd_render_init() || !hd_render_load_images())
    {
       hd_log("Out of memory allocating HD buffers; disabling pack.");
       HDNes_Unload();
@@ -1832,8 +1831,6 @@ void HDNes_Unload(void)
    {
       if (hd.tiles[i].cond_idx)
          free(hd.tiles[i].cond_idx);
-      if (hd.tiles[i].hd_data)
-         free(hd.tiles[i].hd_data);
    }
    if (hd.tiles)
       free(hd.tiles);

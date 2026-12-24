@@ -9,7 +9,8 @@
  * the same pictures and audio.
  *
  * Core options are given as key=value arguments after the core path;
- * --hdpack also writes a small HD pack for the image and plays with it.
+ * --hdpack also writes a small HD pack for the image, with pictures and
+ * sound that first appear after the warm-up, and plays with it.
  *
  * Linux:
  *   cc -std=c89 -pedantic -Wall -O1 -rdynamic \
@@ -179,7 +180,9 @@ static bool env_cb(unsigned cmd, void *data)
 /* NROM-128: a square wave on pulse 1, rendering and NMI on, then an
  * idle loop. Each NMI moves sprite 0 to the next tile and copies OAM
  * from $0200, so every frame draws a sprite tile it has not drawn
- * lately. Everything else in PRG and CHR is zero. */
+ * lately. It also writes the HD audio registers, which nothing answers
+ * without a pack: BGM 1 when the tile reaches 100, SFX 1 every 32
+ * frames. Everything else in PRG and CHR is zero. */
 static int write_rom(const char *path)
 {
    static const unsigned char reset[] = {
@@ -206,6 +209,18 @@ static int write_rom(const char *path)
    };
    static const unsigned char nmi[] = {
       0xEE, 0x01, 0x02,       /* inc $0201      */
+      0xAD, 0x01, 0x02,       /* lda $0201      */
+      0xC9, 0x64,             /* cmp #100       */
+      0xD0, 0x08,             /* bne +8         */
+      0xA9, 0x01,             /* lda #$01       */
+      0x8D, 0x00, 0x41,       /* sta $4100      */
+      0x8D, 0x05, 0x41,       /* sta $4105      */
+      0xAD, 0x01, 0x02,       /* lda $0201      */
+      0x29, 0x1F,             /* and #$1F       */
+      0xC9, 0x05,             /* cmp #5         */
+      0xD0, 0x05,             /* bne +5         */
+      0xA9, 0x01,             /* lda #$01       */
+      0x8D, 0x06, 0x41,       /* sta $4106      */
       0xA9, 0x00,             /* lda #$00       */
       0x8D, 0x03, 0x20,       /* sta $2003      */
       0xA9, 0x02,             /* lda #$02       */
@@ -245,11 +260,17 @@ static int write_rom(const char *path)
 }
 
 /* An HD pack for the image above, found by the core under the system
- * directory, with one sprite addition and no images: it runs the HD
- * renderer and its addition cache over every sprite tile drawn. */
+ * directory. A sprite addition runs the HD renderer and its addition
+ * cache over every sprite tile drawn. The sheet, the background and the
+ * BGM are first used at tile 100, well after the warm-up, so a pack that
+ * loads them on first use does it while calls are counted. */
 #define HDPACK_DIR  "HdPacks"
 #define HDPACK_GAME HDPACK_DIR "/play_alloc_test"
 #define HDPACK_FILE HDPACK_GAME "/hires.txt"
+#define HDPACK_TILE HDPACK_GAME "/tile.dds"
+#define HDPACK_BACK HDPACK_GAME "/back.dds"
+#define HDPACK_BGM  HDPACK_GAME "/bgm.wav"
+#define HDPACK_SFX  HDPACK_GAME "/sfx.wav"
 
 static int make_dir(const char *path)
 {
@@ -262,22 +283,116 @@ static int make_dir(const char *path)
 #endif
 }
 
+static void put32(unsigned char *p, unsigned long v)
+{
+   p[0] = (unsigned char)v;
+   p[1] = (unsigned char)(v >> 8);
+   p[2] = (unsigned char)(v >> 16);
+   p[3] = (unsigned char)(v >> 24);
+}
+
+/* Uncompressed 32-bit DDS: opaque, no two neighbours alike. */
+static int write_dds(const char *path, unsigned w, unsigned h)
+{
+   unsigned char hdr[128];
+   unsigned char px[4];
+   unsigned x, y;
+   FILE *f = fopen(path, "wb");
+   if (!f)
+      return 0;
+   memset(hdr, 0, sizeof(hdr));
+   memcpy(hdr, "DDS ", 4);
+   put32(hdr + 4, 124);
+   put32(hdr + 8, 0x100F);
+   put32(hdr + 12, h);
+   put32(hdr + 16, w);
+   put32(hdr + 20, w * 4);
+   put32(hdr + 76, 32);
+   put32(hdr + 80, 0x41);
+   put32(hdr + 88, 32);
+   put32(hdr + 92, 0x00FF0000UL);
+   put32(hdr + 96, 0x0000FF00UL);
+   put32(hdr + 100, 0x000000FFUL);
+   put32(hdr + 104, 0xFF000000UL);
+   put32(hdr + 108, 0x1000);
+   fwrite(hdr, 1, sizeof(hdr), f);
+   for (y = 0; y < h; y++)
+      for (x = 0; x < w; x++)
+      {
+         px[0] = (unsigned char)(x * 7 + 1);
+         px[1] = (unsigned char)(y * 5 + 1);
+         px[2] = (unsigned char)(x ^ y);
+         px[3] = 0xFF;
+         fwrite(px, 1, sizeof(px), f);
+      }
+   return fclose(f) == 0;
+}
+
+/* 16-bit mono WAV: a triangle whose period is no whole number of output
+ * samples, so a voice resumed a sample or a fraction off is heard. */
+static int write_wav(const char *path, unsigned rate, unsigned frames,
+      unsigned period)
+{
+   unsigned char hdr[44];
+   unsigned i;
+   FILE *f = fopen(path, "wb");
+   if (!f)
+      return 0;
+   memset(hdr, 0, sizeof(hdr));
+   memcpy(hdr, "RIFF", 4);
+   put32(hdr + 4, 36 + frames * 2UL);
+   memcpy(hdr + 8, "WAVEfmt ", 8);
+   put32(hdr + 16, 16);
+   hdr[20] = 1;
+   hdr[22] = 1;
+   put32(hdr + 24, rate);
+   put32(hdr + 28, rate * 2UL);
+   hdr[32] = 2;
+   hdr[34] = 16;
+   memcpy(hdr + 36, "data", 4);
+   put32(hdr + 40, frames * 2UL);
+   fwrite(hdr, 1, sizeof(hdr), f);
+   for (i = 0; i < frames; i++)
+   {
+      long ph = (long)(i % period) * 2 - (long)period;
+      long v  = (ph < 0 ? -ph : ph) * 16000 / (long)period - 8000;
+      fputc((int)(v & 0xFF), f);
+      fputc((int)((v >> 8) & 0xFF), f);
+   }
+   return fclose(f) == 0;
+}
+
 static int write_hdpack(void)
 {
    FILE *f;
 
    if (!make_dir(HDPACK_DIR) || !make_dir(HDPACK_GAME))
       return 0;
+   if (!write_dds(HDPACK_TILE, 32, 16) || !write_dds(HDPACK_BACK, 256, 240)
+         || !write_wav(HDPACK_BGM, 32000, 20000, 77)
+         || !write_wav(HDPACK_SFX, 22050, 9000, 51))
+      return 0;
    f = fopen(HDPACK_FILE, "w");
    if (!f)
       return 0;
-   fputs("<ver>108\n<scale>1\n<addition>1,00000000,8,0,2,00000000,Y\n", f);
+   fputs("<ver>108\n<scale>1\n"
+         "<addition>1,00000000,8,0,2,00000000,Y\n"
+         "<img>tile.dds\n"
+         "<tile>0,65,00000000,9,3,1,Y\n"
+         "<condition>late,memoryCheckConstant,0201,>,64\n"
+         "[late]<background>back.dds,1\n"
+         "<bgm>0,1,bgm.wav,300\n"
+         "<sfx>0,1,sfx.wav\n", f);
    return fclose(f) == 0;
 }
 
 static void remove_hdpack(void)
 {
    remove(HDPACK_FILE);
+   remove(HDPACK_TILE);
+   remove(HDPACK_BACK);
+   remove(HDPACK_BGM);
+   remove(HDPACK_SFX);
 #ifdef _WIN32
    RemoveDirectoryA(HDPACK_GAME);
    RemoveDirectoryA(HDPACK_DIR);
