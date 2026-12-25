@@ -28,6 +28,9 @@
 
 static uint8_t reg;
 
+/* There are four: 1 and 3 have CHR RAM, 2 and 4 bank ROM; 4 only that. */
+static uint8_t type;
+
 static SFORMAT StateRegs[] =
 {
 	{ &reg, 1, "REG" },
@@ -35,9 +38,9 @@ static SFORMAT StateRegs[] =
 };
 
 static void Sync(void) {
-	setprg8(0x6000, reg);
+	setprg8(0x6000, type == 4 ? ~0 : reg);
 	setprg32(0x8000, ~0);
-	setchr8(0);
+	setchr8(type & 1 ? 0 : reg);
 }
 
 static DECLFW(M108Write) {
@@ -49,8 +52,7 @@ static void M108Power(void) {
 	Sync();
 	SetReadHandler(0x6000, 0x7FFF, CartBR);
 	SetReadHandler(0x8000, 0xFFFF, CartBR);
-	SetWriteHandler(0x8000, 0x8FFF, M108Write);	/* regular 108 */
-	SetWriteHandler(0xF000, 0xFFFF, M108Write);	/* simplified Kaiser BB Hack */
+	SetWriteHandler(type == 1 ? 0xF000 : type == 2 ? 0xE000 : 0x8000, 0xFFFF, M108Write);
 }
 
 static void StateRestore(int version) {
@@ -58,6 +60,13 @@ static void StateRestore(int version) {
 }
 
 void Mapper108_Init(CartInfo *info) {
+	type = info->submapper;
+	if (type < 1 || type > 4) { /* an iNES header leaves it to be told by these */
+		if (info->CHRRomSize)
+			type = info->CHRRomSize > 16384 ? 2 : 4;
+		else
+			type = (info->mirror & 1) ? 3 : 1;
+	}
 	info->Power = M108Power;
 	GameStateRestore = StateRestore;
 	AddExState(&StateRegs, ~0, 0, 0);

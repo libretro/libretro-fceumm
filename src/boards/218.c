@@ -20,13 +20,18 @@
 
 #include "mapinc.h"
 
+static uint8_t line;	/* of the PPU's A10 to A13, which selects a half of the RAM */
+
 static void M218Power(void) {
-	setchr8(0);
+	int i;
+	for (i = 0; i < 8; i++)
+		setchr1(i * 0x400, (i >> line) & 1);
 	setprg32(0x8000, 0);
 	SetReadHandler(0x8000, 0xFFFF, CartBR);
 }
 
 void Mapper218_Init(CartInfo* info) {
+	line = (head.ROM_type & 0x08) ? 2 + (head.ROM_type & 0x01) : (~head.ROM_type & 0x01);
 	if (head.ROM_type & 0x08)
 		SetupCartMirroring(MI_0 + (head.ROM_type & 0x01), 1,  NULL);
 	SetupCartCHRMapping(0, NTARAM, 2048, 1);

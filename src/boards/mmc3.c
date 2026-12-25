@@ -978,39 +978,26 @@ static void M165CW(uint32_t A, uint8_t V) {
 		setchr4(A, V >> 2);
 }
 
-static void M165PPUFD(void) {
-	if (EXPREGS[0] == 0xFD) {
-		M165CW(0x0000, DRegBuf[0]);
-		M165CW(0x1000, DRegBuf[2]);
-	}
-}
-
-static void M165PPUFE(void) {
-	if (EXPREGS[0] == 0xFE) {
-		M165CW(0x0000, DRegBuf[1]);
-		M165CW(0x1000, DRegBuf[4]);
-	}
+/* EXPREGS has the latch of each half: 1 for FE, else FD. */
+static void M165Sync(void) {
+	M165CW(0x0000, DRegBuf[EXPREGS[0] == 1 ? 1 : 0]);
+	M165CW(0x1000, DRegBuf[EXPREGS[1] == 1 ? 4 : 2]);
 }
 
 static void M165CWM(uint32_t A, uint8_t V) {
-	if (((MMC3_cmd & 0x7) == 0) || ((MMC3_cmd & 0x7) == 2))
-		M165PPUFD();
-	if (((MMC3_cmd & 0x7) == 1) || ((MMC3_cmd & 0x7) == 4))
-		M165PPUFE();
+	M165Sync();
 }
 
 static void FP_FASTAPASS(1) M165PPU(uint32_t A) {
-	if ((A & 0x1FF0) == 0x1FD0) {
-		EXPREGS[0] = 0xFD;
-		M165PPUFD();
-	} else if ((A & 0x1FF0) == 0x1FE0) {
-		EXPREGS[0] = 0xFE;
-		M165PPUFE();
+	uint32_t tile = A & 0x2FF0;
+	if (tile == 0x0FD0 || tile == 0x0FE0) {
+		EXPREGS[(A >> 12) & 1] = tile == 0x0FE0;
+		M165Sync();
 	}
 }
 
 static void M165Power(void) {
-	EXPREGS[0] = 0xFD;
+	EXPREGS[0] = EXPREGS[1] = 0;
 	GenMMC3Power();
 }
 

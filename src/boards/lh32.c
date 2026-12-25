@@ -53,7 +53,7 @@ static void LH32Power(void) {
 	Sync();
 	SetReadHandler(0x6000, 0xFFFF, CartBR);
 	SetWriteHandler(0xC000, 0xDFFF, CartBW);
-	SetWriteHandler(0x6000, 0x6000, LH32Write);
+	SetWriteHandler(0x6000, 0x7FFF, LH32Write);
 	FCEU_CheatAddRAM(WRAMSIZE >> 10, 0x6000, WRAM);
 }
 

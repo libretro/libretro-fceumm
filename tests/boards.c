@@ -198,7 +198,18 @@ static const case_t cases[] = {
       { X, X, X, X }, { X, X, X, X, 4, X, X, X }, 0 },
    { "117: mirroring changes at once", 117, -1, 16, 32,
       { { 0xD000, 0x1 } },
-      { X, X, X, X }, { X, X, X, X, X, X, X, X }, HORIZONTAL }
+      { X, X, X, X }, { X, X, X, X, X, X, X, X }, HORIZONTAL },
+   { "108: selects PRG and CHR from $E000", 108, 2, 8, 4, { { 0xE000, 2 }, { 0xDFFF, 1 } },
+      { 12, 13, 14, 15 }, { 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17 }, 0 },
+   { "108: selects CHR alone", 108, 4, 8, 2, { { 0x9000, 1 } },
+      { 12, 13, 14, 15 }, { 8, 9, 10, 11, 12, 13, 14, 15 }, 0 },
+   { "108: CHR ROM tells it from others", 108, -1, 8, 4, { { 0xFFFF, 3 } },
+      { X, X, X, X }, { 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F }, 0 },
+   { "168: banks of PRG and CHR RAM", 168, -1, 4, 0,
+      { { 0x8000, 3 }, { 0x1000, 0x34 }, { 0x8000, 15 }, { 0x1000, 0x12 }, { 0xBFFF, 0x83 } },
+      { 4, 5, 6, 7 }, { X, X, X, X, 0x34, X, X, X }, 0 },
+   { "218: tiles are in the RAM of the nametables", 218, -1, 2, 0, { { 0x8000, 0 } },
+      { 0, 1, 2, 3 }, { 2, 2, 4, 4, 2, 2, 4, 4 }, HORIZONTAL }
 };
 
 /* The CHR register is not written by the game the state is loaded into. */
@@ -315,6 +326,7 @@ static int write_file(const char *path, const unsigned char *data, size_t size)
 
 static unsigned char code[CODE_SIZE];
 static unsigned pc;
+static int battery;
 static void (*own_code)(void); /* if set, what the image does after the writes */
 
 static void op(unsigned o, unsigned v)
@@ -432,6 +444,8 @@ static int write_rom(const case_t *t)
    rom[5] = (unsigned char)t->chr;
    rom[6] = (unsigned char)(t->mapper << 4);
    rom[7] = (unsigned char)(t->mapper & 0xF0);
+   if (battery)
+      rom[6] |= 0x02;
    if (t->submapper >= 0)
    {
       rom[7] |= 0x08;
@@ -837,6 +851,99 @@ static void test_speech(void)
    check(ok, t.name);
 }
 
+/* Reading some tiles selects the other bank of their half of CHR, not of both. */
+static void latch_code(void)
+{
+   unsigned i;
+   ppu_addr(0x0FE8);
+   op_abs(0xAD, 0x2007);
+   for (i = 0; i < 2; i++)
+   {
+      ppu_addr(i * 0x1000);
+      op_abs(0xAD, 0x2007);
+      op_abs(0xAD, 0x2007);
+      op_abs(0x8D, 0x0041 + i);
+   }
+   op_abs(0x4C, CODE + pc);
+}
+
+static void test_latch(void)
+{
+   static const case_t t = { "165: a tile selects a bank of its half", 165, -1, 16, 16,
+      { { 0x8000, 0 }, { 0x8001, 0x14 }, { 0x8000, 1 }, { 0x8001, 0x18 },
+        { 0x8000, 2 }, { 0x8001, 0x20 }, { 0x8000, 4 }, { 0x8001, 0x24 } },
+      { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+   int ok;
+
+   own_code = latch_code;
+   ok       = play(&t) && ram(0x0041) == 0x18 && ram(0x0042) == 0x20;
+   own_code = NULL;
+   c.unload_game();
+   check(ok, t.name);
+}
+
+/* What is at $6000 */
+static void low_code(void)
+{
+   op_abs(0xAD, 0x6000 + NUMBER);
+   op_abs(0x8D, RESULT);
+   op_abs(0x4C, CODE + pc);
+}
+
+static void test_low(void)
+{
+   static const case_t t[] = {
+      { "108: selects PRG from $F000", 108, 1, 8, 0, { { 0xF000, 5 }, { 0xEFFF, 3 } },
+         { 5, X, X, X }, { X, X, X, X, X, X, X, X }, 0 },
+      { "108: selects PRG from $E000", 108, 2, 8, 4, { { 0xE000, 2 }, { 0xDFFF, 1 } },
+         { 2, X, X, X }, { X, X, X, X, X, X, X, X }, 0 },
+      { "108: selects PRG from $8000", 108, 3, 8, 0, { { 0x9000, 6 } },
+         { 6, X, X, X }, { X, X, X, X, X, X, X, X }, 0 },
+      { "108: selects CHR alone", 108, 4, 8, 2, { { 0x9000, 1 } },
+         { 15, X, X, X }, { X, X, X, X, X, X, X, X }, 0 },
+      { "125: a register from $6000 to $7FFF", 125, -1, 8, 0, { { 0x7FFF, 5 } },
+         { 5, X, X, X }, { X, X, X, X, X, X, X, X }, 0 }
+   };
+   unsigned i;
+
+   for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+   {
+      int ok;
+      own_code = low_code;
+      ok       = play(&t[i]) && as_expected(&t[i]);
+      own_code = NULL;
+      c.unload_game();
+      check(ok, t[i].name);
+   }
+}
+
+static void test_168(void)
+{
+   static const case_t saved_chr = { "168: a battery keeps half of CHR RAM", 168, -1, 4, 0,
+      { { 0x8000, 9 }, { 0x1000, 0x77 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+   static const case_t irq  = { "168: an interrupt after 1024 cycles", 168, -1, 4, 0,
+      { { 0xC000, 0xFF }, { 0xC000, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+   static const case_t none = { "168: none while held back", 168, -1, 4, 0,
+      { { 0xC000, 0xFF } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+   const unsigned char *save;
+   int ok;
+
+   battery = 1;
+   ok      = play(&saved_chr) && c.get_memory_size(RETRO_MEMORY_SAVE_RAM) == 0x8000;
+   battery = 0;
+   save    = ok ? (const unsigned char *)c.get_memory_data(RETRO_MEMORY_SAVE_RAM) : NULL;
+   ok      = save && save[0x1000] == 0x77;
+   c.unload_game();
+   check(ok, saved_chr.name);
+
+   ok = play(&irq) && ram(IRQ_SEEN);
+   c.unload_game();
+   check(ok, irq.name);
+   ok = play(&none) && !ram(IRQ_SEEN);
+   c.unload_game();
+   check(ok, none.name);
+}
+
 static void test_irq(void)
 {
    int ok = play(&m91) && ram(IRQ_SEEN);
@@ -881,6 +988,9 @@ int main(int argc, char **argv)
    test_pictures();
    test_eeprom();
    test_speech();
+   test_latch();
+   test_low();
+   test_168();
    test_irq();
 
    c.deinit();
