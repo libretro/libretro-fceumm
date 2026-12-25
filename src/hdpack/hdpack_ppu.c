@@ -73,17 +73,15 @@ void hd_ppu_free(void)
    hd_screen.lines = NULL;
 }
 
-/* Resolve a CHR pointer to an absolute CHR ROM tile index; -1 when the
- * pointer does not fall inside CHR ROM. */
+/* Resolve a CHR pointer to an absolute CHR ROM tile index. A tile in the
+ * CHR RAM of a board that has both gets the index after the last, which no
+ * pack replaces, and is drawn as it is. */
 static int32_t hd_chr_index(const uint8_t *tile_base)
 {
-   if (VROM && VROM_size)
-   {
-      size_t chr_bytes = (size_t)VROM_size * 8192;
-      if (tile_base >= VROM && tile_base + 16 <= VROM + chr_bytes)
-         return (int32_t)((tile_base - VROM) >> 4);
-   }
-   return -1;
+   size_t chr_bytes = (size_t)VROM_size * 8192;
+   if (VROM && tile_base >= VROM && tile_base + 16 <= VROM + chr_bytes)
+      return (int32_t)((tile_base - VROM) >> 4);
+   return (int32_t)(chr_bytes >> 4);
 }
 
 /* For CHR RAM games the tile index is informational only (chr-ram tile
@@ -228,8 +226,6 @@ static void hd_reference_sprite(hd_line *l, int line, int n, int start)
    int end = s->x + 8 > HD_SCREEN_WIDTH ? HD_SCREEN_WIDTH : s->x + 8;
    int i;
 
-   if (s->key.tile_index < 0)
-      return;
    s->key.palette_colors = hd_palette_key(s->palette_offset, 0xFF);
    for (i = 1; i < 4; i++)
       s->colors[i] = hd_read_palette_ram(s->palette_offset + i);

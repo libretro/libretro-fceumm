@@ -36,16 +36,11 @@ static hd_bg_cfg hd_bg_cfgs[HD_BG_LAYER_COUNT];
 static uint8_t hd_active_bg_count[4];
 
 /* Per-line scratch used by the span-based compositor (HDNes_ComposeFrame):
- *   hd_line_has_bg[x]  - nonzero if a custom background covered pixel x
- *                        during BG groups 0 or 1 (drives the SD tile
- *                        fallback, matching the old per-pixel
- *                        has_background accumulation).
  *   hd_line_low_bg_spr[x] - the lowest behind-background sprite index that
  *                        drew an opaque pixel at x (999 if none), recorded
  *                        in the behind-sprite pass and read in the front-
  *                        sprite pass, exactly as the old per-pixel
  *                        lowest_bg_sprite local did. */
-static uint8_t  hd_line_has_bg[HD_SCREEN_WIDTH];
 static int16_t  hd_line_low_bg_spr[HD_SCREEN_WIDTH];
 
 static int32_t hd_scroll_x_line;
@@ -1268,10 +1263,9 @@ static void hd_process_additional_sprites(void)
 
 /* ---- composition ----------------------------------------------------------- */
 
-/* Draw one group of background layers over a line. `hb`, if not NULL, is
- * set for every pixel a layer reaches, transparent or not. */
+/* Draw one group of background layers over a line. */
 static void hd_blit_bg_group(int group, uint32_t *line_out,
-      uint32_t stride, uint8_t *hb)
+      uint32_t stride)
 {
    uint32_t scale = hd.scale;
    int count = hd_active_bg_count[group];
@@ -1292,8 +1286,6 @@ static void hd_blit_bg_group(int group, uint32_t *line_out,
          hi = (int32_t)HD_SCREEN_WIDTH - 1;
       if (lo > hi)
          continue;
-      if (hb)
-         memset(hb + lo, 1, hi - lo + 1);
 
       bg    = &hd.bgs[cfg->priority][cfg->bg_index];
       bmp   = &hd.bg_bitmaps[bg->bitmap_index];
@@ -1398,8 +1390,7 @@ static void hd_compose_line(uint32_t y, uint32_t *line_out,
          (hd.option_flags & HD_OPT_NO_ORIGINAL_TILES) == 0;
    uint32_t x;
 
-   /* Step 1: backdrop fill. Also clears the per-line has_background
-    * coverage and initialises the behind-sprite record. */
+   /* Step 1: backdrop fill, and the behind-sprite record. */
    for (x = 0; x < scale; x++)
    {
       uint32_t *row = line_out + (size_t)x * stride;
@@ -1407,14 +1398,20 @@ static void hd_compose_line(uint32_t y, uint32_t *line_out,
       for (i = 0; i < HD_SCREEN_WIDTH * scale; i++)
          row[i] = backdrop;
    }
-   memset(hd_line_has_bg, 0, sizeof(hd_line_has_bg));
    for (x = 0; x < HD_SCREEN_WIDTH; x++)
+   {
+      /* It can change in the middle of a line. */
+      uint8_t color = l->color[x];
+      if ((color & 0x40) && (color & 0x3F) != l->backdrop)
+         hd_draw_color(hd_palette[color & 0x3F],
+               line_out + (size_t)x * scale, stride, scale);
       hd_line_low_bg_spr[x] = 999;
+   }
    for (x = 0; x < HD_MAX_SPRITES_PIXEL; x++)
       hd_sprite_matches[x].sprite = HD_NO_SPRITE;
 
-   /* Step 2: BG group 0, blitted per line, recording has_background. */
-   hd_blit_bg_group(0, line_out, stride, hd_line_has_bg);
+   /* Step 2: BG group 0, blitted per line. */
+   hd_blit_bg_group(0, line_out, stride);
 
    /* Step 3: behind-background sprites, per pixel. Records the lowest
     * opaque behind-BG sprite index into hd_line_low_bg_spr[x]. */
@@ -1423,12 +1420,13 @@ static void hd_compose_line(uint32_t y, uint32_t *line_out,
          hd_line_low_bg_spr[x] = (int16_t)hd_draw_sprites(x, y, l, 1, 999,
                line_out + (size_t)x * scale, stride, scale);
 
-   /* Step 4: BG group 1, blitted per line, updating has_background. */
-   hd_blit_bg_group(1, line_out, stride, hd_line_has_bg);
+   /* Step 4: BG group 1, blitted per line. */
+   hd_blit_bg_group(1, line_out, stride);
 
-   /* Step 5: HD tile, else SD fallback gated by has_background. One tile
-    * is found for each 8 pixels, from where hd_scroll_x_line puts them,
-    * unless a condition varies between them. */
+   /* Step 5: HD tile, else the original one, but not where that is
+    * transparent: a sprite can be behind it. One tile is found for each
+    * 8 pixels, from where hd_scroll_x_line puts them, unless a condition
+    * varies between them. */
    for (x = 0; x < HD_SCREEN_WIDTH; )
    {
       uint32_t *out = line_out + (size_t)x * scale;
@@ -1461,7 +1459,7 @@ static void hd_compose_line(uint32_t y, uint32_t *line_out,
          for (i = 0; i < n; i++)
          {
             uint8_t color = l->color[x + i];
-            if (!hd_line_has_bg[x + i] || !(color & 0x40))
+            if (!(color & 0x40))
                hd_draw_color(hd_palette[color & 0x3F],
                      out + (size_t)i * scale, stride, scale);
          }
@@ -1470,7 +1468,7 @@ static void hd_compose_line(uint32_t y, uint32_t *line_out,
    }
 
    /* Step 6: BG group 2, blitted per line. */
-   hd_blit_bg_group(2, line_out, stride, NULL);
+   hd_blit_bg_group(2, line_out, stride);
 
    /* Step 7: front (above-background) sprites, gated by the recorded
     * lowest_bg_sprite for this pixel. */
@@ -1480,7 +1478,7 @@ static void hd_compose_line(uint32_t y, uint32_t *line_out,
                line_out + (size_t)x * scale, stride, scale);
 
    /* Step 8: BG group 3, blitted per line. */
-   hd_blit_bg_group(3, line_out, stride, NULL);
+   hd_blit_bg_group(3, line_out, stride);
 }
 
 static void hd_process_grayscale_emphasis(int line, uint32_t *out,

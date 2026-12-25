@@ -22,6 +22,9 @@
  *   names      of two conditions with one name the first one counts
  *   chain      of many tiles for one key the first one whose conditions
  *              hold is drawn, whichever kind of condition rules out others
+ *   sprites    a sprite behind the background, and one with its tile in
+ *              the CHR RAM of a board that has CHR ROM too, show as they
+ *              are where the pack replaces nothing
  *   lent       a buffer the frontend lends gets the picture that goes to
  *              the core's own one without, with lines cropped too, and
  *              one that is slow to read is not used
@@ -187,6 +190,8 @@ static int music;
 /* `count` solid sprites side by side with their tops at `y`, moving right
  * a pixel a frame. The code is in every 8 KiB bank,
  * so it runs whichever bank the board has at $C000. */
+static int behind;           /* put sprites behind the background */
+
 static int write_rom(int mapper, unsigned y, unsigned count)
 {
    static const unsigned char start[] = {
@@ -219,13 +224,22 @@ static int write_rom(int mapper, unsigned y, unsigned count)
    store(0x3F, 0x2006);
    store(0x00, 0x2006);
    for (i = 0; i < 32; i++)
-      store(i < 16 ? 0x00 : 0x16, 0x2007);
+      store(i < 16 || !(i & 3) ? 0x00 : 0x16, 0x2007);
    for (i = 0; i < count; i++)
    {
       store(y, 0x200 + i * 4);
       store(1, 0x201 + i * 4);
-      store(0, 0x202 + i * 4);
+      store(behind ? 0x20 : 0, 0x202 + i * 4);
       store(8 + i * 16, 0x203 + i * 4);
+   }
+   if (mapper == 119)                /* tiles 0 and 1 in its CHR RAM */
+   {
+      store(0x00, 0x8000);
+      store(0x40, 0x8001);
+      store(0x00, 0x2006);
+      store(0x00, 0x2006);
+      for (i = 0; i < 32; i++)
+         store(i < 16 ? 0x00 : 0xFF, 0x2007);
    }
    store(0x00, 0x2005);
    store(0x00, 0x2005);
@@ -660,6 +674,34 @@ static int test_nobg(void)
    return 1;
 }
 
+static int test_sprites(void)
+{
+   static const int mappers[] = { 0, 119 };
+   int i, ok, bad = 0;
+   for (i = 0; i < 2; i++)
+   {
+      long at;
+      unsigned n = 0;
+      behind = !i;
+      ok     = write_rom(mappers[i], 100, 1) && write_pack("") && start_game();
+      behind = 0;
+      if (!ok)
+         return 1;
+      run_frames(WARM);
+      for (at = 1; at < (long)WIDTH * HEIGHT; at++)
+         if (picture[at] != picture[0])
+            n++;
+      stop_game();
+      if (n != 64)
+      {
+         printf("FAIL: sprites: mapper %d shows %u of 64 pixels\n",
+               mappers[i], n);
+         bad = 1;
+      }
+   }
+   return bad;
+}
+
 /* One colour channel of a pixel after an image went over it. */
 static unsigned long blended(unsigned long under, unsigned long argb,
       const char *mode, int shift)
@@ -1066,6 +1108,7 @@ int main(int argc, char **argv)
    fail += test_fallback();
    fail += test_names();
    fail += test_chain();
+   fail += test_sprites();
    fail += test_lent();
    fail += test_malformed();
    fail += test_png();
