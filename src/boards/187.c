@@ -26,10 +26,7 @@
 #include "mmc3.h"
 
 static void M187CW(uint32_t A, uint8_t V) {
-	if ((A & 0x1000) == ((MMC3_cmd & 0x80) << 5))
-		setchr1(A, V | 0x100);
-	else
-		setchr1(A, V);
+	setchr1(A, V | (A & 0x1000) >> 4); /* PPU A12 is CHR A18 */
 }
 
 static void M187PW(uint32_t A, uint8_t V) {
@@ -41,6 +38,8 @@ static void M187PW(uint32_t A, uint8_t V) {
 			else
 				setprg32(0x8000, bank >> 1);	/* hacky hacky! two mappers in one! need real hw carts to test */
 		} else {
+			if (EXPREGS[0] & 0x40)
+				bank >>= 1;
 			setprg16(0x8000, bank);
 			setprg16(0xC000, bank);
 		}

@@ -2,10 +2,10 @@
  * external ROMs).
  *
  * The image makes the writes of a case, then keeps reading which 8 KiB PRG
- * banks and 1 KiB CHR banks it sees. Every bank holds its number. Besides
- * the outer registers of the boards this covers a state that is loaded into
- * another game, and the interrupts of a game played after one with an
- * MMC3A, on which a latch of 0 gives none.
+ * banks and 1 KiB CHR banks it sees, and mirroring. Every bank holds its
+ * number. Besides the registers of the boards this covers a state that is
+ * loaded into another game, and the interrupts of a game played after one
+ * with an MMC3A, on which a latch of 0 gives none.
  *
  * Linux:
  *   cc -std=c89 -pedantic -Wall -O1 \
@@ -38,7 +38,11 @@
 #define CODE_SIZE 0x0300
 #define RESULT    0x0200   /* PRG numbers, then CHR numbers of two bytes */
 #define IRQ_SEEN  0x0040
+#define NAMETABLE 0x0220   /* what $2000 has after 1 went there and 2 to $2400 */
 #define NUMBER    0x1FF0
+
+#define VERTICAL   1
+#define HORIZONTAL 2
 
 #define X     (-1)         /* any */
 #define RAM   0xEE         /* what is written to CHR RAM */
@@ -60,9 +64,37 @@ typedef struct
    write_t writes[24];
    int prg_banks[4];
    int chr_banks[8];
+   int mirroring;          /* VERTICAL, HORIZONTAL or 0 for any */
 } case_t;
 
 static const case_t cases[] = {
+   { "121: A12 selects the half of CHR", 121, -1, 16, 64,
+      { { 0x8000, 0 }, { 0x8001, 8 }, { 0x8000, 2 }, { 0x8001, 5 } },
+      { X, X, X, X }, { 8, 9, X, X, 0x105, X, X, X } },
+   { "121: and with CHR inverted", 121, -1, 16, 64,
+      { { 0x8000, 0x80 }, { 0x8001, 8 }, { 0x8000, 0x82 }, { 0x8001, 5 } },
+      { X, X, X, X }, { 5, X, X, X, 0x108, 0x109, X, X } },
+   { "121: $8002 is $8000", 121, -1, 16, 32,
+      { { 0x8002, 2 }, { 0x8001, 5 } },
+      { X, X, X, X }, { X, X, X, X, 5, X, X, X } },
+   { "182: an index has the modes too", 182, -1, 32, 32,
+      { { 0xA000, 0xC2 }, { 0xC000, 5 }, { 0xA000, 0xC6 }, { 0xC000, 9 } }, /* R1, R2 */
+      { 0x0E, X, X, 0x0F }, { 9, X, X, X, X, X, 4, 5 } },
+   { "187: A12 selects the half of CHR", 187, -1, 16, 64,
+      { { 0x8000, 0 }, { 0x8001, 8 }, { 0x8000, 2 }, { 0x8001, 5 } },
+      { X, X, X, X }, { 8, 9, X, X, 0x105, X, X, X } },
+   { "187: 16 KiB of PRG twice", 187, -1, 16, 32,
+      { { 0x5000, 0xCA } },
+      { 10, 11, 10, 11 }, { X, X, X, X, X, X, X, X } },
+   { "208: the register sets mirroring", 208, -1, 8, 32,
+      { { 0x4800, 0x20 } },
+      { 0, 1, 2, 3 }, { X, X, X, X, X, X, X, X }, HORIZONTAL },
+   { "208: and clears it", 208, -1, 8, 32,
+      { { 0x4800, 0x20 }, { 0x4800, 0x00 } },
+      { 0, 1, 2, 3 }, { X, X, X, X, X, X, X, X }, VERTICAL },
+   { "208: another CHR mode keeps mirroring", 208, 1, 8, 32,
+      { { 0xA000, 1 }, { 0x8000, 0x80 } },
+      { X, X, X, X }, { X, X, X, X, X, X, X, X }, HORIZONTAL },
    { "44: block 7 is block 6", 44, -1, 64, 128,
       { { 0xA001, 0x87 }, { 0x8000, 0 }, { 0x8001, 0x04 }, { 0x8000, 6 }, { 0x8001, 0x15 } },
       { 0x75, X, 0x7E, 0x7F }, { 0x304, 0x305, X, X, X, X, X, X } },
@@ -259,6 +291,14 @@ static int write_program(const case_t *t)
       op_abs(0xAD, 0x8000 + i * PRG_BANK + NUMBER);
       op_abs(0x8D, RESULT + i);
    }
+   ppu_addr(0x2000);
+   store(0x2007, VERTICAL);
+   ppu_addr(0x2400);
+   store(0x2007, HORIZONTAL);
+   ppu_addr(0x2000);
+   op_abs(0xAD, 0x2007);
+   op_abs(0xAD, 0x2007);
+   op_abs(0x8D, NAMETABLE);
    for (i = 0; i < 8; i++)
    {
       ppu_addr(i * CHR_BANK);
@@ -449,6 +489,11 @@ static int as_expected(const case_t *t)
          printf("  CHR at $%04x is bank $%x, not $%x\n", i * CHR_BANK, got, t->chr_banks[i]);
          ok = 0;
       }
+   }
+   if (t->mirroring && t->mirroring != (int)ram(NAMETABLE))
+   {
+      printf("  mirroring is the other one\n");
+      ok = 0;
    }
    return ok;
 }

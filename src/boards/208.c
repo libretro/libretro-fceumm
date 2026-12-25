@@ -56,6 +56,7 @@ static void M208PW(uint32_t A, uint8_t V) {
 }
 
 static void M208MW(uint8_t V) {
+	A000B = V;
 	if (submapper == 1)
 		setmirror((V & 1) ^ 1);
 	else
@@ -65,6 +66,7 @@ static void M208MW(uint8_t V) {
 static DECLFW(M208Write) {
 	EXPREGS[5] = V;
 	FixMMC3PRG(MMC3_cmd);
+	M208MW(A000B);
 }
 
 static DECLFW(M208ProtWrite) {
