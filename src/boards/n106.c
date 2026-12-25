@@ -466,6 +466,10 @@ static void N106_Power(void) {
 		FixCache(x, IRAM[x]);
 }
 
+static int32_t NamcoIRQAhead(void) {
+	return IRQa ? 0x7FFF - IRQCount : X6502_NEVER;
+}
+
 void Mapper19_Init(CartInfo *info) {
 	/* These outlive a game, and may be its save. */
 	memset(WRAM, 0, sizeof(WRAM));
@@ -474,6 +478,7 @@ void Mapper19_Init(CartInfo *info) {
 	info->Power = N106_Power;
 
 	MapIRQHook = NamcoIRQHook;
+	X6502_SetMapIRQAhead(NamcoIRQHook, NamcoIRQAhead);
 	GameStateRestore = Mapper19_StateRestore;
 	GameExpSound.RChange = M19SC;
 

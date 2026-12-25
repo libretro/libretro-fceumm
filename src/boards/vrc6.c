@@ -171,6 +171,10 @@ static void VRC6IRQHook(int a) {
 	}
 }
 
+static int32_t VRC6IRQAhead(void) {
+	return IRQa ? X6502_ScanlinesAhead(341 - CycleCount, 0x100 - IRQCount) : X6502_NEVER;
+}
+
 static void VRC6Close(void) {
 	if (WRAM)
 		FCEU_gfree(WRAM);
@@ -396,6 +400,7 @@ void Mapper24_Init(CartInfo *info) {
 	is26 = 0;
 	info->Power = VRC6Power;
 	MapIRQHook = VRC6IRQHook;
+	X6502_SetMapIRQAhead(VRC6IRQHook, VRC6IRQAhead);
 	VRC6_ESI();
 	GameStateRestore = StateRestore;
 	AddExState(&StateRegs, ~0, 0, 0);
@@ -407,6 +412,7 @@ void Mapper26_Init(CartInfo *info) {
 	info->Power = VRC6Power;
 	info->Close = VRC6Close;
 	MapIRQHook = VRC6IRQHook;
+	X6502_SetMapIRQAhead(VRC6IRQHook, VRC6IRQAhead);
 	VRC6_ESI();
 	GameStateRestore = StateRestore;
 

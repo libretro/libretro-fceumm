@@ -97,9 +97,14 @@ static void StateRestore(int version) {
 	Sync();
 }
 
+static int32_t M67IRQAhead(void) {
+	return IRQa ? IRQCount : X6502_NEVER;
+}
+
 void Mapper67_Init(CartInfo *info) {
 	info->Power = M67Power;
 	MapIRQHook = M67IRQ;
+	X6502_SetMapIRQAhead(M67IRQ, M67IRQAhead);
 	GameStateRestore = StateRestore;
 	AddExState(&StateRegs, ~0, 0, 0);
 }

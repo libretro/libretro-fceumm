@@ -251,6 +251,7 @@ void ResetGameLoaded(void)
 
 	FCEU_CheatResetMap();
 	MapIRQHook = NULL;
+	X6502_SetMapIRQAhead(NULL, NULL);
 	MMC5Hack = 0;
 	PEC586Hack = 0;
 	PAL &= 1;

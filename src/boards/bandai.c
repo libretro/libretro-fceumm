@@ -119,6 +119,10 @@ static void FP_FASTAPASS(1) BandaiIRQHook(int a) {
 	}
 }
 
+static int32_t BandaiIRQAhead(void) {
+	return IRQa ? IRQCount + 1 : X6502_NEVER;
+}
+
 static void BandaiPower(void) {
 	IRQa = 0;
 	if (x24c02)
@@ -141,6 +145,7 @@ void Mapper16_Init(CartInfo *info) {
 	is153 = 0;
 	info->Power = BandaiPower;
 	MapIRQHook = BandaiIRQHook;
+	X6502_SetMapIRQAhead(BandaiIRQHook, BandaiIRQAhead);
 
 	info->battery = 1;
 	info->SaveGame[0] = x24c0x_data + 256;
@@ -158,6 +163,7 @@ void Mapper159_Init(CartInfo *info) {
 	is153 = 0;
 	info->Power = BandaiPower;
 	MapIRQHook = BandaiIRQHook;
+	X6502_SetMapIRQAhead(BandaiIRQHook, BandaiIRQAhead);
 
 	info->battery = 1;
 	info->SaveGame[0] = x24c0x_data;
@@ -199,6 +205,7 @@ void Mapper153_Init(CartInfo *info) {
 	info->Power = M153Power;
 	info->Close = M153Close;
 	MapIRQHook = BandaiIRQHook;
+	X6502_SetMapIRQAhead(BandaiIRQHook, BandaiIRQAhead);
 
 	WRAMSIZE = 8192;
 	WRAM = (uint8_t*)FCEU_gmalloc(WRAMSIZE);

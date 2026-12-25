@@ -1066,7 +1066,7 @@ static int32_t HBlankDone(void) {
 static int32_t LineAhead(void) {
 	int32_t cycles;
 
-	if (scanline >= 240 || PPU_hook || MMC5Hack || MapIRQHook || InputScanlineHook || encryptOpcodes)
+	if (scanline >= 240 || PPU_hook || MMC5Hack || X6502_HookIsWatching() || InputScanlineHook || encryptOpcodes)
 		return 0;
 #ifdef HAVE_HDPACK
 	if (hdnes_active)

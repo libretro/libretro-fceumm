@@ -184,6 +184,7 @@ DECLFW (VRC24_writeReg) {
 }
 
 void FP_FASTAPASS(1) VRC4_cpuCycle (int a) {
+	if (!(VRC4_mode &0x02)) return;
 	while (a--) {
 		if (VRC4_mode &0x02 && (VRC4_mode &0x04 || (VRC4_cycles -= 3) <= 0)) {
 			if (~VRC4_mode &0x04) VRC4_cycles += 341;
@@ -203,6 +204,12 @@ void VRC24_clear(void) {
 	VRC24_cbSync();
 }
 
+static int32_t VRC4_cyclesAhead (void) {
+	if (!(VRC4_mode &0x02)) return X6502_NEVER;
+	if (VRC4_mode &0x04) return 0x100 -VRC4_count;
+	return X6502_ScanlinesAhead(VRC4_cycles, 0x100 -VRC4_count);
+}
+
 static void VRC24_setHandlers () {
 	if (VRC24_isVRC4 || WRAMSize) {
 		SetReadHandler(0x6000, 0x7FFF,  VRC24_readWRAM);
@@ -216,7 +223,10 @@ static void VRC24_setHandlers () {
 	}
 	SetReadHandler(0x8000, 0xFFFF, CartBR);
 	SetWriteHandler(0x8000, 0xFFFF, VRC24_writeReg);
-	if (VRC24_isVRC4) MapIRQHook = VRC4_cpuCycle;
+	if (VRC24_isVRC4) {
+		MapIRQHook = VRC4_cpuCycle;
+		X6502_SetMapIRQAhead(VRC4_cpuCycle, VRC4_cyclesAhead);
+	}
 }
 
 static void VRC2_configure (void (*sync)(), int A0, int A1, int (*prg)(uint8_t), int (*chr)(uint8_t), DECLFR((*read)), DECLFW((*write))) {

@@ -52,6 +52,17 @@ extern uint8_t encryptOpcodesConfig;
 
 /* Gets every instruction's cycles as it is fetched. */
 extern void FP_FASTAPASS(1) (*MapIRQHook)(int a);
+/* For a hook that only counts cycles until an interrupt: ahead returns how
+ * many it takes at least from now to the next, or X6502_NEVER. The hook then
+ * only runs for that instruction and before handlers, with all the cycles
+ * since the last time. */
+#define X6502_NEVER 0x7FFFFFFF
+void X6502_SetMapIRQAhead(void FP_FASTAPASS(1) (*hook)(int a), int32_t (*ahead)(void));
+/* Whether there is a hook that has to run for each */
+int X6502_HookIsWatching(void);
+/* ahead, for a counter of scanlines of 341 dots with 'dots' to the next step,
+ * the 'steps'th of which interrupts */
+int32_t X6502_ScanlinesAhead(int32_t dots, int32_t steps);
 
 #define NTSC_CPU (dendy ? 1773447.467 : 1789772.7272727272727272)
 #define PAL_CPU  1662607.125

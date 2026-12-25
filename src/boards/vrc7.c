@@ -205,6 +205,10 @@ static void VRC7IRQHook(int a) {
 	}
 }
 
+static int32_t VRC7IRQAhead(void) {
+	return IRQa ? X6502_ScanlinesAhead(341 - CycleCount, 0x100 - IRQCount) : X6502_NEVER;
+}
+
 /* The slots as a build with 32-bit pointers saved them before version
  * 9901: words 0 to 16 as they are now, a pointer, then what are now words
  * 20 to 32. Read, but never written. */
@@ -272,6 +276,7 @@ void Mapper85_Init(CartInfo *info) {
 	info->Power = VRC7Power;
 	info->Close = VRC7Close;
 	MapIRQHook = VRC7IRQHook;
+	X6502_SetMapIRQAhead(VRC7IRQHook, VRC7IRQAhead);
 	WRAMSIZE = 8192;
 	WRAM = (uint8_t*)FCEU_gmalloc(WRAMSIZE);
 	SetupCartPRGMapping(0x10, WRAM, WRAMSIZE, 1);

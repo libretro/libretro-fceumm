@@ -39,6 +39,24 @@ uint32_t x6502_sound_lag;
 uint32_t x6502_sound_ts_state;
 int32_t x6502_count_base;
 void FP_FASTAPASS(1) (*MapIRQHook)(int a);
+static void FP_FASTAPASS(1) (*ahead_hook)(int a);
+static int32_t (*hook_ahead)(void);
+
+void X6502_SetMapIRQAhead(void FP_FASTAPASS(1) (*hook)(int a), int32_t (*ahead)(void)) {
+	ahead_hook = hook;
+	hook_ahead = ahead;
+}
+
+int X6502_HookIsWatching(void) {
+	return MapIRQHook && MapIRQHook != ahead_hook;
+}
+
+int32_t X6502_ScanlinesAhead(int32_t dots, int32_t steps) {
+	/* Not what a counter can hold, unless it comes from a bad savestate. */
+	if (steps < 1 || steps > 0x100 || dots < 1 || dots > 341)
+		return 1;
+	return (dots + (steps - 1) * 341 + 2) / 3;
+}
 
 #define _IRQlow    X.IRQlow
 #define _jammed    X.jammed
@@ -174,12 +192,13 @@ static uint8_t run_db;      /* the data bus between opcodes */
 static uint8_t run_old_i;   /* the I flag polled is that from before the last opcode */
 static uint32_t loop_pc, loop_regs, loop_nz, loop_ts; /* for LOOPED */
 static uint8_t loop_p;
+static uint32_t run_map_ts; /* timestamp MapIRQHook has had all cycles to */
 static uint32_t run_sound;  /* timestamp FCEU_SoundCycles counts from */
 static unsigned run_overclocked;
 static int32_t (*run_step)(void);
 static int32_t (*run_ahead)(void);
 
-#define NEVER  0x7FFFFFFF
+#define NEVER  X6502_NEVER
 #define ALWAYS (-NEVER - 1)
 
 /* A run is counted in 48ths of a cycle, of which a dot is 16, or 15 with
@@ -201,6 +220,11 @@ static void LeaveRun(uint32_t now, uint8_t db, uint32_t start) {
 		FCEU_SoundCycles = (int32_t)(run_op_ts - run_sound);
 	timestamp = now;
 	X.DB = db;
+	if (run_map_ts != run_op_ts) {
+		if (MapIRQHook)
+			MapIRQHook((int32_t)(run_op_ts - run_map_ts));
+		run_map_ts = run_op_ts;
+	}
 	if (run_far != run_end)
 		while ((int32_t)start >= run_end)
 			ExtendRun(run_step());
@@ -215,10 +239,20 @@ static void EnterRun(void) {
 	}
 	run_event = _IRQlow ? ALWAYS : run_far;
 	run_sound = run_op_ts - (uint32_t)FCEU_SoundCycles;
+	run_map_ts = run_op_ts;
 	run_due = run_overclocked ? NEVER : (int32_t)(run_sound + (uint32_t)FCEU_SoundNext);
 	if (encryptOpcodes || (MapIRQHook && run_overclocked))
 		run_due = ALWAYS;
-	run_hook = MapIRQHook ? ALWAYS : run_due;
+	run_hook = run_due;
+	if (MapIRQHook) {
+		if (MapIRQHook != ahead_hook)
+			run_hook = ALWAYS;
+		else {
+			int32_t cycles = hook_ahead();
+			if (cycles < 0x100000 && (int32_t)(run_op_ts + cycles) < run_due)
+				run_hook = run_due = run_op_ts + cycles;
+		}
+	}
 	run_limit = run_event < run_hook ? run_event : run_hook;
 }
 
@@ -257,7 +291,7 @@ static NOINLINE uint8_t WriteHandler(uint32_t A, uint8_t V, uint32_t now, uint8_
 static NOINLINE uint8_t RunHooks(uint32_t now, uint32_t before, uint8_t db, uint32_t start) {
 	run_op_ts = before;
 	LeaveRun(now, db, start);
-	run_op_ts = now;
+	run_op_ts = run_map_ts = now;
 	if (MapIRQHook)
 		MapIRQHook((int32_t)(now - before));
 	if (!run_overclocked) {
@@ -800,9 +834,10 @@ void X6502_RunSteps(int32_t cycles, int32_t (*step)(void), int32_t (*ahead)(void
 		before = run_op_ts;
 		run_op_ts = now;
 		if ((int32_t)now < run_due) {
-			if (MapIRQHook) {
+			if (run_hook == ALWAYS && MapIRQHook) {
 				timestamp = now;
 				MapIRQHook((int32_t)(now - before));
+				run_map_ts = now;
 				if (_IRQlow)
 					run_event = run_limit = ALWAYS;
 				loop_pc = NO_LOOP;

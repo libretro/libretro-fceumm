@@ -113,10 +113,15 @@ static void StateRestore(int version) {
 	Sync();
 }
 
+static int32_t M18IRQAhead(void) {
+	return (IRQa && IRQCount) ? IRQCount : X6502_NEVER;
+}
+
 void Mapper18_Init(CartInfo *info) {
 	info->Power = M18Power;
 	info->Close = M18Close;
 	MapIRQHook = M18IRQHook;
+	X6502_SetMapIRQAhead(M18IRQHook, M18IRQAhead);
 	GameStateRestore = StateRestore;
 
 	WRAMSIZE = 8192;

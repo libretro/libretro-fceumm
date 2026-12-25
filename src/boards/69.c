@@ -323,6 +323,10 @@ static void M69IRQHook(int a) {
 	}
 }
 
+static int32_t M69IRQAhead(void) {
+	return IRQa ? IRQCount : X6502_NEVER;
+}
+
 static void SoundRestore(int version) {
 	int x;
 	if (sndcmd >= 14) sndcmd = 0;	/* sreg[] has 14 entries */
@@ -343,6 +347,7 @@ void Mapper69_Init(CartInfo *info) {
 	info->Power = M69Power;
 	info->Close = M69Close;
 	MapIRQHook = M69IRQHook;
+	X6502_SetMapIRQAhead(M69IRQHook, M69IRQAhead);
 	WRAMSIZE = 8192;
 	WRAM = (uint8_t*)FCEU_gmalloc(WRAMSIZE);
 	SetupCartPRGMapping(0x10, WRAM, WRAMSIZE, 1);
