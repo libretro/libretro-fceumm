@@ -172,12 +172,14 @@ static uint8_t DMCShift = 0;
 static uint8_t SIRQStat = 0;
 
 static char DMCHaveDMA = 0;
+static char DMCHaveSample = 0;
 
 /* The CPU adds each instruction's cycles to FCEU_SoundCycles and runs
  * FCEU_SoundCPUHook only when they reach FCEU_SoundNext: the next frame
  * sequencer step, DMC timer tick or pending DMC DMA. Those land on the
  * same instruction boundary as a hook run every instruction; in between
- * the hook would only count cycles. */
+ * the hook would only count cycles. So it would at the timer ticks of a DMC
+ * that has nothing to play: those are counted when the hook next runs. */
 int32_t FCEU_SoundCycles = 0;
 int32_t FCEU_SoundNext = 0;
 
@@ -191,7 +193,7 @@ static void SoundSchedule(void)
 	}
 	/* Cycles until fhcnt, counted 48 per cycle, reaches zero. */
 	next = fhcnt > 0 ? (fhcnt + 47) / 48 : 0;
-	if (DMCacc < next)
+	if ((DMCSize || DMCHaveDMA || DMCHaveSample) && DMCacc < next)
 		next = DMCacc > 0 ? DMCacc : 0;
 	FCEU_SoundNext = next;
 }
@@ -207,7 +209,6 @@ static void SoundSync(void)
 	}
 }
 static uint8_t DMCDMABuf = 0;
-static char DMCHaveSample = 0;
 
 static void Dummyfunc(void) { }
 static void (*DoNoise)(void) = Dummyfunc;
@@ -320,6 +321,7 @@ static DECLFW(Write_PSG) {
 		EnvUnits[2].reloaddec = 1;
 		break;
 	case 0x10:
+		SoundSync();
 		DoPCM();
 		LoadDMCPeriod(V & 0xF);
 
@@ -338,7 +340,8 @@ static DECLFW(Write_DMCRegs) {
 	A &= 0xF;
 
 	switch (A) {
-	case 0x00: DoPCM();
+	case 0x00: SoundSync(); /* with the old period */
+		DoPCM();
 		LoadDMCPeriod(V & 0xF);
 
 		if (SIRQStat & 0x80) {
