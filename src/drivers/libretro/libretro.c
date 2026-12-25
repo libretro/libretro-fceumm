@@ -4386,6 +4386,7 @@ bool retro_load_game(const struct retro_game_info *info)
       }
    }
 
+   FCEU_CartMapRAM();
    memset(descs, 0, sizeof(descs));
    i = 0;
 

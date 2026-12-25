@@ -1450,6 +1450,7 @@ static int iNES_LoadFile(const char *name, FCEUFILE *fp)
             iNESCart.mapper);
       return 0;
    }
+   FCEU_CartFindSave(&iNESCart);
 
    GameInterface = iNESGI;
 

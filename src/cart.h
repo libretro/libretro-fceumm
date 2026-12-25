@@ -8,8 +8,8 @@ typedef struct {
 	void (*Power)(void);
 	void (*Reset)(void);
 	void (*Close)(void);
-	uint8_t *SaveGame[4];		/* Pointers to memory to save/load. */
-	uint32_t SaveGameLen[4];	/* How much memory to save/load. */
+	uint8_t *SaveGame[1];		/* The memory to save/load: the frontend takes one block. */
+	uint32_t SaveGameLen[1];	/* How much of it there is. */
 
 	/* Set by iNES/UNIF loading code. */
 	int iNES2;		/* iNES version */
@@ -52,6 +52,13 @@ void SetupCartMirroring(int m, int hard, uint8_t *extra);
 /* The 2 KiB holding name tables 2 and 3 of a cartridge wired for four
  * screens; NULL for any other. */
 extern uint8_t *CartFourScreenRAM;
+
+/* After a board is set up: with a battery but no save memory of its own,
+ * its work RAM is what the battery keeps. */
+void FCEU_CartFindSave(CartInfo *info);
+/* Puts work RAM at $6000-$7FFF that the board did not report itself into
+ * the memory map. */
+void FCEU_CartMapRAM(void);
 
 DECLFR(CartBROB);
 DECLFR(CartBR);

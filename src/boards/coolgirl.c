@@ -2230,7 +2230,7 @@ static void COOLGIRL_Reset(void) {
 }
 
 static void COOLGIRL_Power(void) {
-	FCEU_CheatAddRAM(32, 0x6000, WRAM);
+	FCEU_CheatAddRAM(WRAM_SIZE >> 10, 0x6000, WRAM);
 	SetReadHandler(0x4020, 0x7FFF, MAFRAM);
 	SetReadHandler(0x8000, 0xFFFF, CartBR);
 	SetWriteHandler(0x4020, 0xFFFF, COOLGIRL_WRITE);
@@ -2243,8 +2243,6 @@ static void COOLGIRL_Power(void) {
 static void COOLGIRL_Close(void) {
 	if (WRAM)
 		FCEU_gfree(WRAM);
-	if (SAVE_FLASH)
-		FCEU_gfree(SAVE_FLASH);
 	if (CFI)
 		FCEU_gfree(CFI);
 	WRAM = SAVE_FLASH = CFI = NULL;
@@ -2268,23 +2266,20 @@ void COOLGIRL_Init(CartInfo *info) {
 
 	WRAM_SIZE = (info->PRGRamSize + info->PRGRamSaveSize) ? (info->PRGRamSize + info->PRGRamSaveSize) : (32 * 1024);
 	if (WRAM_SIZE > 0) {
-		WRAM = (uint8_t*)FCEU_gmalloc(WRAM_SIZE);
+		/* The flash chip is kept along with the work RAM. */
+		uint32_t flash_size = info->battery ? SAVE_FLASH_SIZE : 0;
+		WRAM = (uint8_t*)FCEU_gmalloc(WRAM_SIZE + flash_size);
 		memset(WRAM, 0, WRAM_SIZE);
 		SetupCartPRGMapping(WRAM_CHIP, WRAM, WRAM_SIZE, 1);
 		AddExState(WRAM, WRAM_SIZE, 0, "SRAM");
 		if (info->battery)
 		{
 			info->SaveGame[0] = WRAM;
-			info->SaveGameLen[0] = WRAM_SIZE;
+			info->SaveGameLen[0] = WRAM_SIZE + flash_size;
+			SAVE_FLASH = WRAM + WRAM_SIZE;
+			memset(SAVE_FLASH, 0xFF, SAVE_FLASH_SIZE);
+			SetupCartPRGMapping(FLASH_CHIP, SAVE_FLASH, SAVE_FLASH_SIZE, 1);
 		}
-	}
-
-	if (info->battery)
-	{
-		SAVE_FLASH = (uint8_t*)FCEU_gmalloc(SAVE_FLASH_SIZE);
-		SetupCartPRGMapping(FLASH_CHIP, SAVE_FLASH, SAVE_FLASH_SIZE, 1);
-		info->SaveGame[1] = SAVE_FLASH;
-		info->SaveGameLen[1] = SAVE_FLASH_SIZE;
 	}
 
 	CFI = (uint8_t*)FCEU_gmalloc(sizeof(cfi_data) * 2);

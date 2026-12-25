@@ -90,6 +90,7 @@ static void M539Power(void) {
 	preg = 0;
 	mirr = 0;
 	Sync();
+	FCEU_CheatAddRAM(2, 0x6000, &WRAM[GetWRAMAddress(0x6000)]);
 	SetReadHandler(0x6000, 0xFFFF, M539Read);
 	SetWriteHandler(0x6000, 0xFFFF, M539Write);
 }

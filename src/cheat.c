@@ -51,6 +51,9 @@ void FCEU_CheatAddRAM(int s, uint32_t A, uint8_t *p) {
 	uint32_t AB = A >> 10;
 	int x;
 
+	/* A board may have more banks than the processor sees at once. */
+	if (s > (int)(0x20 - AB))
+		s = 0x20 - AB;
 	for (x = s - 1; x >= 0; x--) {
 		CheatRPtrs[AB + x] = p - A;
 		MMapPtrs[AB + x] = p + 1024 * x;

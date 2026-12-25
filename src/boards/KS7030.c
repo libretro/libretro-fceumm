@@ -124,6 +124,7 @@ static void UNLKS7030Power(void) {
 	FDSSoundPower();
 	reg0 = reg1 = ~0;
 	Sync();
+	FCEU_CheatAddRAM(3, 0x6000, WRAM);
 	SetReadHandler(0x6000, 0x7FFF, UNLKS7030RamRead0);
 	SetWriteHandler(0x6000, 0x7FFF, UNLKS7030RamWrite0);
 	SetReadHandler(0x8000, 0xFFFF, CartBR);

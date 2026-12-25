@@ -795,6 +795,7 @@ static int InitializeBoard(void) {
 			GameInfo->cspecial = cspecial;
 
 			bmap[x].init(&UNIFCart);
+			FCEU_CartFindSave(&UNIFCart);
 			return(1);
 		}
 		x++;

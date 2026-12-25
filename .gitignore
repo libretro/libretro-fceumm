@@ -21,6 +21,9 @@ runahead_state_test.nes
 input_state
 input_state.exe
 input_state_test.nes
+save_memory
+save_memory.exe
+save_memory_test.nes
 sound_options
 sound_options.exe
 sound_options_test.nes

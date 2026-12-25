@@ -23,8 +23,11 @@
 static uint16_t IRQCount;
 static uint8_t IRQa;
 
-static uint8_t WRAM[8192];
-static uint8_t IRAM[128];
+/* A battery keeps both, so the chip's own RAM follows the work RAM. */
+#define WRAM_SIZE 8192
+#define IRAM_SIZE 128
+static uint8_t WRAM[WRAM_SIZE + IRAM_SIZE];
+#define IRAM (WRAM + WRAM_SIZE)
 
 static DECLFR(AWRAM) {
 	return(WRAM[A - 0x6000]);
@@ -417,11 +420,11 @@ void NSFN106_Init(void) {
 	SetWriteHandler(0x4800, 0x4fff, Mapper19_write);
 	SetReadHandler(0x4800, 0x4fff, Namco_Read4800);
 	dopol = 0;
-	memset(IRAM, 0, sizeof(IRAM));
+	memset(IRAM, 0, IRAM_SIZE);
 	Mapper19_ESI();
 	SoundRestore(0);
 	GameStateRestore = SoundRestore;
-	AddExState(IRAM, sizeof(IRAM), 0, "IRAM");
+	AddExState(IRAM, IRAM_SIZE, 0, "IRAM");
 	AddExState(&dopol, 1, 0, "GORF");
 	AddExState(N106_SStateRegs, ~0, 0, 0);
 }
@@ -466,7 +469,6 @@ static void N106_Power(void) {
 void Mapper19_Init(CartInfo *info) {
 	/* These outlive a game, and may be its save. */
 	memset(WRAM, 0, sizeof(WRAM));
-	memset(IRAM, 0, sizeof(IRAM));
 	is210 = 0;
 	battery = info->battery;
 	info->Power = N106_Power;
@@ -485,9 +487,7 @@ void Mapper19_Init(CartInfo *info) {
 
 	if (info->battery) {
 		info->SaveGame[0] = WRAM;
-		info->SaveGameLen[0] = 8192;
-		info->SaveGame[1] = IRAM;
-		info->SaveGameLen[1] = 128;
+		info->SaveGameLen[0] = sizeof(WRAM);
 	}
 }
 
@@ -499,7 +499,12 @@ static void Mapper210_StateRestore(int version) {
 }
 
 void Mapper210_Init(CartInfo *info) {
-	battery = 0;
+	memset(WRAM, 0, sizeof(WRAM));
+	battery = info->battery;
+	if (battery) {
+		info->SaveGame[0] = WRAM;
+		info->SaveGameLen[0] = WRAM_SIZE;
+	}
 	is210 = 1;
 	GameStateRestore = Mapper210_StateRestore;
 	info->Power = N106_Power;

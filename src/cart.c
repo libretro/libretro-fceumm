@@ -30,6 +30,7 @@
 #include "ppu.h"
 
 #include "cart.h"
+#include "cheat.h"
 #include "fceu-memory.h"
 #include "x6502.h"
 
@@ -149,6 +150,23 @@ void RepeatChip(uint8_t *p, uint32_t chip, uint32_t size) {
 
 DECLFR(CartBR) {
 	return Page[A >> 11][A];
+}
+
+void FCEU_CartFindSave(CartInfo *info) {
+	if (info->battery && !info->SaveGame[0] && PRGram[0x10] && PRGptr[0x10]) {
+		info->SaveGame[0]    = PRGptr[0x10];
+		info->SaveGameLen[0] = PRGsize[0x10];
+	}
+}
+
+void FCEU_CartMapRAM(void) {
+	uint32_t A;
+	for (A = 0x6000; A < 0x8000; A += 0x400) {
+		readfunc read = GetReadHandler(A);
+		if (!MMapPtrs[A >> 10] && PRGIsRAM[A >> 11] && Page[A >> 11]
+				&& (read == CartBR || read == CartBROB))
+			FCEU_CheatAddRAM(1, A, Page[A >> 11] + A);
+	}
 }
 
 DECLFW(CartBW) {
