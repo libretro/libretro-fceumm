@@ -4,8 +4,9 @@
  * The image makes the writes of a case, then keeps reading which 8 KiB PRG
  * banks and 1 KiB CHR banks it sees, and mirroring. Every bank holds its
  * number. Besides the registers of the boards this covers a state that is
- * loaded into another game, and the interrupts of a game played after one
- * with an MMC3A, on which a latch of 0 gives none.
+ * loaded into another game, what boards show, say and save in ways of their
+ * own, and the interrupts of a game played after one with an MMC3A, on which
+ * a latch of 0 gives none.
  *
  * Linux:
  *   cc -std=c89 -pedantic -Wall -O1 \
@@ -228,19 +229,43 @@ static void check(int ok, const char *what)
       failed = 1;
 }
 
+/* Two tiles next to each other, in the upper and in the lower half, then a
+ * sprite in each */
+static const unsigned char spots[6][2] = {
+   { 100, 40 }, { 108, 40 }, { 100, 200 }, { 108, 200 }, { 44, 64 }, { 44, 184 } };
+static unsigned long pixels[6];
+static size_t pixel_size = 2;
+static int quietest, loudest;
+
 static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)
 {
-   (void)data; (void)w; (void)h; (void)pitch;
+   unsigned i;
+   (void)w;
+   for (i = 0; data && i < 6 && h > 200; i++)
+   {
+      const unsigned char *line = (const unsigned char *)data + spots[i][1] * pitch;
+      const unsigned char *pixel = line + spots[i][0] * pixel_size;
+      size_t n;
+      pixels[i] = 0;
+      for (n = 0; n < pixel_size; n++)
+         pixels[i] = pixels[i] << 8 | pixel[n];
+   }
 }
 
 static void audio_cb(int16_t l, int16_t r)
 {
-   (void)l; (void)r;
+   (void)r;
+   if (l < quietest)
+      quietest = l;
+   if (l > loudest)
+      loudest = l;
 }
 
 static size_t audio_batch_cb(const int16_t *d, size_t frames)
 {
-   (void)d;
+   size_t i;
+   for (i = 0; i < frames; i++)
+      audio_cb(d[i * 2], d[i * 2 + 1]);
    return frames;
 }
 
@@ -262,6 +287,7 @@ static bool env_cb(unsigned cmd, void *data)
    switch (cmd)
    {
       case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+         pixel_size = (*(const enum retro_pixel_format *)data == RETRO_PIXEL_FORMAT_XRGB8888) ? 4 : 2;
          return true;
       case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
       case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
@@ -289,6 +315,7 @@ static int write_file(const char *path, const unsigned char *data, size_t size)
 
 static unsigned char code[CODE_SIZE];
 static unsigned pc;
+static void (*own_code)(void); /* if set, what the image does after the writes */
 
 static void op(unsigned o, unsigned v)
 {
@@ -329,6 +356,11 @@ static int write_program(const case_t *t)
          ppu_addr(t->writes[i].addr);
          store(0x2007, t->writes[i].data);
       }
+   }
+   if (own_code)
+   {
+      own_code();
+      return pc <= sizeof(code);
    }
    loop = CODE + pc;
    for (i = 0; i < 4; i++)
@@ -444,6 +476,7 @@ typedef struct
    void (*unload_game)(void);
    void (*run)(void);
    void *(*get_memory_data)(unsigned);
+   size_t (*get_memory_size)(unsigned);
    size_t (*serialize_size)(void);
    bool (*serialize)(void *, size_t);
    bool (*unserialize)(const void *, size_t);
@@ -483,6 +516,7 @@ static int load_core(void *lib)
          && load_sym(lib, "retro_unload_game", &c.unload_game)
          && load_sym(lib, "retro_run", &c.run)
          && load_sym(lib, "retro_get_memory_data", &c.get_memory_data)
+         && load_sym(lib, "retro_get_memory_size", &c.get_memory_size)
          && load_sym(lib, "retro_serialize_size", &c.serialize_size)
          && load_sym(lib, "retro_serialize", &c.serialize)
          && load_sym(lib, "retro_unserialize", &c.unserialize);
@@ -580,6 +614,229 @@ static void test_state(void)
    check(ok, saved.name);
 }
 
+static void fill(unsigned addr, unsigned count, unsigned data)
+{
+   unsigned loop;
+   ppu_addr(addr);
+   op(0xA2, count & 0xFF);
+   op(0xA9, data);
+   loop = pc;
+   op_abs(0x8D, 0x2007);
+   op(0xCA, 0xD0);
+   code[pc] = (unsigned char)(loop - pc - 1);
+   pc++;
+}
+
+/* Shows tile 0 everywhere, and sprites of it. In the first pattern table it
+ * has the first plane only, in the other one the second. */
+static unsigned mode;    /* for $5000 */
+static unsigned control; /* for $2000 */
+
+static void picture_code(void)
+{
+   static const unsigned char colors[] = { 0x0F, 0x16, 0x2A, 0x12 };
+   unsigned i, loop;
+   for (i = 0; i < 4; i++)
+   {
+      fill((i >> 1) * 0x1000 + (i & 1) * 8, 8, (i == 0 || i == 3) ? 0xFF : 0);
+      fill(0x2000 + i * 0x100, 0x100, 0);
+   }
+   for (i = 0; i < 8; i++)
+   {
+      ppu_addr(0x3F00 + (i & 3) + (i >> 2) * 0x10);
+      store(0x2007, colors[i & 3]);
+   }
+   op(0xA9, 0xFF);                              /* no sprites */
+   op(0xA2, 0x00);
+   loop = pc;
+   op_abs(0x9D, 0x0700);
+   op(0xE8, 0xD0);
+   code[pc] = (unsigned char)(loop - pc - 1);
+   pc++;
+   for (i = 0; i < 8; i++)                      /* but 16 by 16 pixels in each half */
+   {
+      store(0x0700 + i * 4, ((i & 4) ? 180 : 60) + (i & 2) * 4);
+      store(0x0701 + i * 4, 0);
+      store(0x0702 + i * 4, 0);
+      store(0x0703 + i * 4, 40 + (i & 1) * 8);
+   }
+   store(0x5000, mode);
+   loop = CODE + pc;
+   op_abs(0x2C, 0x2002);
+   op(0x10, 0xFB);
+   store(0x4014, 0x07);
+   store(0x2005, 0x00);
+   store(0x2005, 0x00);
+   store(0x2000, control);
+   store(0x2001, 0x1E);
+   op_abs(0x4C, loop);
+}
+
+/* Which half of the CHR RAM is shown goes by the half of the screen, whatever
+ * $2000 has, or tiles are of one plane, the second in odd columns. */
+static void test_pictures(void)
+{
+   static const case_t halves[] = {
+      { "162: each half of the screen has its tiles", 162, -1, 16, 0, { { 0x5300, 7 } },
+         { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 },
+      { "163: each half of the screen has its tiles", 163, -1, 16, 0, { { 0x5300, 4 } },
+         { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 } };
+   static const case_t planes = { "164: tiles of one plane", 164, -1, 16, 0, { { 0x5300, 0 } },
+      { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+   unsigned i;
+   int ok;
+
+   own_code = picture_code;
+   for (i = 0; i < 2; i++)
+   {
+      unsigned long plain;
+      control = 0;
+      mode    = 0;
+      ok      = play(&halves[i]) && pixels[0] == pixels[2] && pixels[4] == pixels[5];
+      plain   = pixels[0];
+      c.unload_game();
+      mode    = 0x80;
+      for (; control < 0x20; control += 8)
+      {
+         ok = ok && play(&halves[i]) && pixels[0] == plain && pixels[1] == plain
+               && pixels[2] != plain && pixels[3] == pixels[2]
+               && pixels[4] == plain && pixels[5] == pixels[2];
+         c.unload_game();
+      }
+      check(ok, halves[i].name);
+   }
+
+   control = 0;
+   mode    = 0x80;
+   ok      = play(&planes) && pixels[0] != pixels[1] && pixels[0] == pixels[3]
+         && pixels[1] == pixels[2] && pixels[4] == pixels[5];
+   c.unload_game();
+   own_code = NULL;
+   check(ok, planes.name);
+}
+
+/* What is clocked into the EEPROM, a bit at a time; and after every clock what
+ * it put out is stored at $0600. */
+static unsigned char lines[256];
+static unsigned line_count;
+
+static void clock_bits(unsigned value, unsigned count)
+{
+   while (count--)
+   {
+      unsigned data = value >> count & 1;
+      lines[line_count++] = (unsigned char)(0x10 | data);
+      lines[line_count++] = (unsigned char)(0x14 | data);
+   }
+}
+
+/* and end it */
+static void deselect(void)
+{
+   lines[line_count++] = 0x00;
+}
+
+static void eeprom_code(void)
+{
+   unsigned i, loop;
+   unsigned const table = CODE + pc + 25;
+   op(0xA2, 0x00);
+   loop = CODE + pc;
+   op_abs(0xBD, table);
+   op_abs(0x8D, 0x5200);
+   op_abs(0xAD, 0x5400);
+   op_abs(0x9D, 0x0600);
+   op(0xE8, 0xE0);
+   code[pc++] = (unsigned char)line_count;
+   op(0xF0, 0x03);
+   op_abs(0x4C, loop);
+   op_abs(0x4C, CODE + pc);
+   for (i = 0; i < line_count; i++)
+      code[pc++] = lines[i];
+}
+
+/* The byte whose last bit was clocked before entry 'end' */
+static unsigned read_out(unsigned end)
+{
+   unsigned value = 0;
+   unsigned i;
+   for (i = end - 16; i < end; i += 2)
+      value = value << 1 | !(ram(0x0600 + i + 1) & 4);
+   return value;
+}
+
+static void test_eeprom(void)
+{
+   static const case_t t = { "164: the EEPROM keeps what is written once allowed", 164, -1, 16, 0,
+      { { 0x5000, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+   const unsigned char *save;
+   unsigned at[2];
+   int ok;
+
+   line_count = 0;
+   clock_bits(5 << 9 | 0x121, 12);              /* write, not yet allowed */
+   clock_bits(0x77, 8);
+   deselect();
+   clock_bits(4 << 9 | 0x180, 12);              /* allow */
+   deselect();
+   clock_bits(5 << 9 | 0x122, 12);
+   clock_bits(0xA5, 8);
+   deselect();
+   clock_bits(6 << 9 | 0x121, 12);              /* read, and the next as well */
+   clock_bits(0, 16);
+   at[1] = line_count;
+   at[0] = line_count - 16;
+   deselect();
+
+   own_code = eeprom_code;
+   ok       = play(&t) && c.get_memory_size(RETRO_MEMORY_SAVE_RAM) == 0x200;
+   own_code = NULL;
+   save     = ok ? (const unsigned char *)c.get_memory_data(RETRO_MEMORY_SAVE_RAM) : NULL;
+   ok       = save && save[0x122] == 0xA5 && save[0x121] != 0x77
+         && read_out(at[0]) == save[0x121] && read_out(at[1]) == 0xA5;
+   c.unload_game();
+   check(ok, t.name);
+}
+
+/* Codes that are nearly silence, each once the last was played */
+static void speech_code(void)
+{
+   unsigned i, loop;
+   loop = CODE + pc;
+   for (i = 0; i < 2; i++)
+   {
+      store(0x5800, i ? 0x10 : 0x18);
+      op(0xE6, 0x41);
+      op_abs(0x2C, 0x5800);
+      op(0x50, 0xFB);
+   }
+   op_abs(0x4C, loop);
+}
+
+static void test_speech(void)
+{
+   static const case_t t = { "178: speech, 29 codes a frame", 178, -1, 16, 0, { { 0x4800, 0 } },
+      { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+   unsigned count;
+   int frames;
+   int ok;
+
+   own_code = speech_code;
+   ok       = play(&t);
+   own_code = NULL;
+   for (frames = 0; ok && frames < 60; frames++)
+      c.run();
+   quietest = 0x7FFF;
+   loudest  = -0x7FFF;
+   count    = ok ? ram(0x0041) : 0;
+   for (frames = 0; ok && frames < 6; frames++)
+      c.run();
+   count = ok ? (ram(0x0041) - count) & 0xFF : 0;
+   ok    = ok && count >= 27 * 6 && count <= 30 * 6 && loudest - quietest < 0x200;
+   c.unload_game();
+   check(ok, t.name);
+}
+
 static void test_irq(void)
 {
    int ok = play(&m91) && ram(IRQ_SEEN);
@@ -621,6 +878,9 @@ int main(int argc, char **argv)
          c.unload_game();
    }
    test_state();
+   test_pictures();
+   test_eeprom();
+   test_speech();
    test_irq();
 
    c.deinit();

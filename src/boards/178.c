@@ -94,7 +94,8 @@ static uint8_t decode(uint8_t code) {
 	decstep += step_adj[code & 7] * 16;
 	if (decstep < 0) decstep = 0;
 	if (decstep > 48 * 16) decstep = 48 * 16;
-	return (acc >> 8) & 0xff;
+	/* The DAC takes 0 to 127, so silence is in the middle. */
+	return (uint8_t)((acc + 0x800) >> 5);
 }
 
 static void M178Sync(void) {

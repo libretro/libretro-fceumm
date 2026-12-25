@@ -47,11 +47,13 @@ static void sync()
       setchr8(0);
 }
 
+/* Once a line, after what it draws, and before the first. */
 static void hblank(void) {
-   if (reg[0] &0x80 && scanline <239)
+   if (reg[0] &0x80 && scanline !=239)
    {  /* Actual hardware cannot look at the current scanline number, but instead latches PA09 on PA13 rises. This does not seem possible with the current PPU emulation however. */
-      setchr4(0x0000, scanline >=127? 1: 0);
-      setchr4(0x1000, scanline >=127? 1: 0);
+      int bank =scanline >=127 && scanline <239? 1: 0;
+      setchr4(0x0000, bank);
+      setchr4(0x1000, bank);
    }
    else
       setchr8(0);
@@ -101,7 +103,7 @@ void Mapper162_Init (CartInfo *info)
    info->Power   = power;
    info->Reset   = reset;
    info->Close   = close;
-   GameHBIRQHook = hblank;
+   GameHBIRQHook2 = hblank; /* the other is not called with $1000 for all tiles */
 
    GameStateRestore = StateRestore;
    AddExState(StateRegs, ~0, 0, 0);

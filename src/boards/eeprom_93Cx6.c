@@ -134,6 +134,9 @@ void eeprom_93Cx6_write (uint8_t CS, uint8_t CLK, uint8_t DAT) {
 		if (eeprom_93Cx6_state ==STATE_DATA) {
 			if (eeprom_93Cx6_opcode !=OPCODE_READ) eeprom_93Cx6_address &=eeprom_93Cx6_capacity -1;
 			if (eeprom_93Cx6_opcode ==OPCODE_WRITE) {
+				if (!eeprom_93Cx6_writeEnabled) {
+					/* It is ignored */
+				} else
 				if (eeprom_93Cx6_wordSize ==16) {
 					eeprom_93Cx6_storage[eeprom_93Cx6_address <<1 |0] = eeprom_93Cx6_data &0xFF;
 					eeprom_93Cx6_storage[eeprom_93Cx6_address <<1 |1] = eeprom_93Cx6_data >>8;
@@ -143,6 +146,9 @@ void eeprom_93Cx6_write (uint8_t CS, uint8_t CLK, uint8_t DAT) {
 				eeprom_93Cx6_state = STATE_FINISHED;
 			} else
 			if (eeprom_93Cx6_opcode ==OPCODE_WRITEALL) {
+				if (!eeprom_93Cx6_writeEnabled)
+					eeprom_93Cx6_address++;
+				else
 				if (eeprom_93Cx6_wordSize ==16) {
 					eeprom_93Cx6_storage[eeprom_93Cx6_address <<1 |0] = eeprom_93Cx6_data &0xFF;
 					eeprom_93Cx6_storage[eeprom_93Cx6_address <<1 |1] = eeprom_93Cx6_data >>8;
