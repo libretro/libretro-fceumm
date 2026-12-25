@@ -109,6 +109,9 @@ static void UNLVRC7IRQHook(int a) {
 }
 
 static void StateRestore(int version) {
+	/* It is kept below a scanline's length. */
+	if (CycleCount < 0 || CycleCount >= 341)
+		CycleCount = 0;
 	Sync();
 }
 

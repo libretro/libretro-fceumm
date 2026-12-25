@@ -329,7 +329,7 @@ static void StateRestore(int version) {
 	for (x = 0; x < 3; x++) {
 		dcount[x] &= 0x1F;
 		/* Low quality counts in finer steps. */
-		if (FSettings.soundq >= 1 && vcount[x] > (4096 << 4))
+		if (vcount[x] < 0 || (FSettings.soundq >= 1 && vcount[x] > (4096 << 4)))
 			vcount[x] = 0;
 	}
 	Sync();

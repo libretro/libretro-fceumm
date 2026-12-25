@@ -416,6 +416,12 @@ void X6502_SaveState(void) {
 }
 
 void X6502_LoadState(void) {
+	/* A frame ends at most a few long instructions late. Further off, the
+	 * next one would run past what the sound buffers hold. */
+	if (X.count < -48 * 2048 || X.count > 48 * 2048)
+		X.count = 0;
+	if (X.tcount < 0 || X.tcount > 2048)
+		X.tcount = 0;
 	x6502_count_base = (int32_t)(timestamp * 48 + (uint32_t)X.count);
 	x6502_hook_ts = timestamp - (uint32_t)X.tcount;
 	x6502_sound_lag = timestamp - x6502_sound_ts_state;

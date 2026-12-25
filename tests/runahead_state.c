@@ -7,8 +7,10 @@
  * saved, followed by one more frame, and loaded. Every frame must hash
  * the same as in the first run, so a value the state leaves out fails
  * the case that exercises it. A case marked flat also needs every
- * picture to be one colour. Each case then loads states whose positions
- * and periods are far out of range, which must neither crash nor hang.
+ * picture to be one colour, and one marked steady no sudden steps in
+ * its sound. Each case then loads states whose positions and periods
+ * are far out of range, and one saved at another sound quality, which
+ * must neither crash nor hang.
  * A change of sound quality must leave the state's size as it was, a
  * change between the high ones must not sound a bang, and
  * the program must leave $11, its error flag, clear.
@@ -319,6 +321,66 @@ static unsigned build_dmc(unsigned *nmi, unsigned *irq)
    STA(0x4015);
    idle();
    *nmi = *irq = pc;
+   RTI();
+   return 0;
+}
+
+/* DMC: a looping sample of alternating bits, which keeps the level where
+ * it is. The clock falls at every point of a frame in turn. */
+static unsigned build_level(unsigned *nmi, unsigned *irq)
+{
+   unsigned handler, l;
+
+   build_dmc(nmi, irq);
+   memset(prg + 0x4000, 0x55, 0xFF1);
+   /* Wait in a branch across a page: the two cycles it takes on top can
+    * be left over at the end of a frame. */
+   handler = pc;
+   pc      = *nmi - 3;
+   JMP(0xEFF9);
+   pc      = 0xEFF9;
+   LDA_I(0x80);            /* NMI on */
+   STA(0x2000);
+   BNE(0xEFFE);
+   pc      = handler;
+   INC(0x0012);            /* takes a different time every frame */
+   LDA(0x0012);
+   TAX();
+   l = pc;
+   DEX();
+   BNE(l);
+   RTI();
+   return 0;
+}
+
+/* The lowest notes: square periods over $400 and the longest period of
+ * the noise, whose counters run from their highest values. */
+static unsigned build_low(unsigned *nmi, unsigned *irq)
+{
+   (void)irq;
+   LDA_I(0x40);            /* no frame IRQ */
+   STA(0x4017);
+   LDA_I(0x0B);
+   STA(0x4015);
+   LDA_I(0xBF);            /* duty 2, halt, constant volume 15 */
+   STA(0x4000);
+   STA(0x4004);
+   STA(0x400C);
+   LDA_I(0x08);            /* no sweep, and none that would mute */
+   STA(0x4001);
+   STA(0x4005);
+   LDA_I(0xF3);            /* periods $7F3 and $5F3 */
+   STA(0x4002);
+   STA(0x4006);
+   LDA_I(0x07);
+   STA(0x4003);
+   LDA_I(0x05);
+   STA(0x4007);
+   LDA_I(0x0F);
+   STA(0x400E);
+   STA(0x400F);
+   idle();
+   *nmi = pc;
    RTI();
    return 0;
 }
@@ -914,23 +976,26 @@ static const struct
    const char *name;
    build_t build;
    int flat;
+   int steady;             /* largest step between two samples, if not 0 */
 } cases[] = {
-   { "dmc",     build_dmc,         0 },
-   { "sweep",   build_sweep,       0 },
-   { "envelope", build_envelope,   0 },
-   { "palette", build_palette,     0 },
-   { "4screen", build_four_screen, 0 },
-   { "vrc6",    build_vrc6,        0 },
-   { "mmc5",    build_mmc5,        0 },
-   { "s5b",     build_s5b,         0 },
-   { "n163",    build_n163,        0 },
-   { "adpcm",   build_adpcm,       0 },
-   { "disk",    build_disk,        0 },
-   { "flash",   build_flash,       0 },
-   { "rambo1",  build_rambo1,      0 },
-   { "m95",     build_m95,         0 },
-   { "m95wr",   build_m95_write,   1 },
-   { "m207",    build_m207,        0 }
+   { "dmc",     build_dmc,         0, 0 },
+   { "level",   build_level,       0, 1024 },
+   { "sweep",   build_sweep,       0, 0 },
+   { "low",     build_low,         0, 0 },
+   { "envelope", build_envelope,   0, 0 },
+   { "palette", build_palette,     0, 0 },
+   { "4screen", build_four_screen, 0, 0 },
+   { "vrc6",    build_vrc6,        0, 0 },
+   { "mmc5",    build_mmc5,        0, 0 },
+   { "s5b",     build_s5b,         0, 0 },
+   { "n163",    build_n163,        0, 0 },
+   { "adpcm",   build_adpcm,       0, 0 },
+   { "disk",    build_disk,        0, 0 },
+   { "flash",   build_flash,       0, 0 },
+   { "rambo1",  build_rambo1,      0, 0 },
+   { "m95",     build_m95,         0, 0 },
+   { "m95wr",   build_m95_write,   1, 0 },
+   { "m207",    build_m207,        0, 0 }
 };
 
 #define NUM_CASES (sizeof(cases) / sizeof(cases[0]))
@@ -1062,6 +1127,8 @@ static void bad_states(const unsigned char *good, unsigned char *bad, size_t siz
       "BC00", "BC01", "BC02", "BC03",   /* expansion sound positions */
       "SNTS", "TSOF", "CBC1",           /* sound positions */
       "CRF1", "5SIZ", "5ACC", "FHCN",   /* sound counters */
+      "ICou", "ICoa",                   /* processor cycles */
+      "XOFF", "KOOK", "DEAD",           /* picture positions */
       "MSMS", "MSMC", "MSMR",           /* ADPCM step, phase and rate */
       "FCYC",                           /* disk sound phase */
       "SDW0",                           /* MMC5 pulse period */
@@ -1100,7 +1167,7 @@ static int run_case(unsigned n)
    size_t size;
    const char *start_quality = quality;
    const unsigned char *ram;
-   int flag, bang, plain_peak;
+   int flag, bang, unsteady, plain_peak;
    int i, written, grown, diff = -1, mixed = -1, ret = 2;
 
    written = write_rom(ROM_NAME, cases[n].build);
@@ -1173,17 +1240,31 @@ static int run_case(unsigned n)
    grown = c.serialize_size() != size;
    bang  = strcmp(quality, "Low") && peak > plain_peak * 2 + 4096;
 
+   /* A state of another quality. */
+   quality         = "High";
+   quality_changed = 1;
+   run_frame();
+   c.unserialize(start, size);
+   run_frame();
+   run_frame();
+   quality         = start_quality;
+   quality_changed = 1;
+   run_frame();
+
    if (diff >= 0)
       printf("%-8s FAIL: frame %d differs\n", cases[n].name, diff);
    if (mixed >= 0)
       printf("%-8s FAIL: frame %d is not one colour\n", cases[n].name, mixed);
+   unsteady = cases[n].steady && plain_peak > cases[n].steady;
+   if (unsteady)
+      printf("%-8s FAIL: a level sound steps by %d\n", cases[n].name, plain_peak);
    if (flag)
       printf("%-8s FAIL: read data past the end\n", cases[n].name);
    if (bang)
       printf("%-8s FAIL: a change of quality steps by %d\n", cases[n].name, peak);
    if (grown)
       printf("%-8s FAIL: the state changed size\n", cases[n].name);
-   ret = diff >= 0 || mixed >= 0 || flag || grown || bang;
+   ret = diff >= 0 || mixed >= 0 || flag || grown || bang || unsteady;
    if (!ret)
       printf("%-8s PASS\n", cases[n].name);
 

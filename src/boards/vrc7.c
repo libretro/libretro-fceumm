@@ -204,6 +204,10 @@ static void VRC7IRQHook(int a) {
 static uint32_t oldSlots[12][OLD_SLOT_WORDS];
 
 static void StateRestore(int version) {
+	/* It is kept below a scanline's length. */
+	if (CycleCount < 0 || CycleCount >= 341)
+		CycleCount = 0;
+	IRQCount &= 0xFF;
 	Sync();
 
 	if (oldSlots[0][0] != NO_OLD_SLOTS) {

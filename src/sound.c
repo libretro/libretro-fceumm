@@ -572,11 +572,15 @@ void FASTAPASS(1) FCEU_SoundCPUHook(int cycles) {
 		if (DMCHaveSample) {
 			uint8_t bah = RawDALatch;
 			int t = ((DMCShift & 1) << 2) - 2;
-			/* Unbelievably ugly hack */
+			/* The level holds up to when the step fell, or to the
+			 * start of this frame if that was in the last one. */
 			if (FSettings.SndRate) {
-				soundtsoffs += DMCacc;
+				uint32_t late = (uint32_t)-DMCacc;
+				if (late > sound_timestamp)
+					late = sound_timestamp;
+				soundtsoffs -= late;
 				DoPCM();
-				soundtsoffs -= DMCacc;
+				soundtsoffs += late;
 			}
 			RawDALatch += t;
 			if (RawDALatch & 0x80)
@@ -598,7 +602,9 @@ static void RDoPCM(void) {
 		/* TODO: get rid of floating calculations to binary. set log volume scaling. */
 		WaveHi[V] += (((RawDALatch << 16) / 256) * FSettings.PCMVolume ) & (~0xFFFF);
 
-	ChannelBC[4] = SOUNDTS;
+	/* A step of the DMC falls before what a register write mixed. */
+	if (ChannelBC[4] < SOUNDTS)
+		ChannelBC[4] = SOUNDTS;
 }
 
 /* This has the correct phase.  Don't mess with it. */
@@ -1501,6 +1507,11 @@ SFORMAT FCEUSND_STATEINFO[] = {
 void FCEUSND_SaveState(void) {
 }
 
+/* The most a low-quality channel's accumulator is set to. */
+#define MAX_LQ_ACC ((int32_t)4096 << 17)
+#define BOUND(v, limit) \
+	((v) > (limit) ? (limit) : (v) < -(limit) ? -(limit) : (v))
+
 void FCEUSND_LoadState(int version) {
 	int i;
 	FCEU_SoundCycles = 0;
@@ -1515,6 +1526,28 @@ void FCEUSND_LoadState(int version) {
 		fhcnt = fhinc;
 	curfreq[0] &= 0x7FF;
 	curfreq[1] &= 0x7FF;
+	nreg &= 0x7FFF;
+	/* Only its low bits count. */
+	if (tristep < 0 || tristep > 0x3FFFFFFF)
+		tristep &= 0x1F;
+	if (lq_tcout < 0 || lq_tcout > 45)
+		lq_tcout = 0;
+	if (lq_triacc < 0 || lq_triacc > MAX_LQ_ACC)
+		lq_triacc = 0;
+	if (lq_noiseacc < 0 || lq_noiseacc > MAX_LQ_ACC)
+		lq_noiseacc = 0;
+	for (i = 0; i < 3; i++)
+	{
+		EnvUnits[i].Speed &= 0xF;
+		EnvUnits[i].decvolume &= 0xF;
+	}
+	for (i = 0; i < 4; i++)
+		lengthcount[i] &= 0xFF;
+	for (i = 0; i < 32; i++)
+		Wave[i] = BOUND(Wave[i], 1 << 24);
+	sexyfilter_acc1 = BOUND(sexyfilter_acc1, (int64_t)1 << 46);
+	sexyfilter_acc2 = BOUND(sexyfilter_acc2, (int64_t)1 << 46);
+	sexyfilter2_acc = BOUND(sexyfilter2_acc, (int64_t)1 << 46);
 
 	/* minimal validation */
 	/* A frame's cycles on top of these must fit WaveHi. */
@@ -1523,6 +1556,11 @@ void FCEUSND_LoadState(int version) {
 		soundtsoffs = 0;
 		x6502_sound_lag = timestamp;
 	}
+	/* The mix starts right after the filter's history. */
+	if (FSettings.soundq == 2 && soundtsoffs > 1025)
+		soundtsoffs = 1025;
+	else if (FSettings.soundq == 1 && soundtsoffs > 485)
+		soundtsoffs = 485;
 	for (i = 0; i < 5; i++)
 	{
 		uint32_t BC_max = 15;
@@ -1544,15 +1582,23 @@ void FCEUSND_LoadState(int version) {
 		{
 			ChannelBC[i] = 0;
 		}
+		/* What is before the offset is history, not mixed any more. */
+		if (FSettings.soundq >= 1 && ChannelBC[i] < soundtsoffs)
+		{
+			ChannelBC[i] = soundtsoffs;
+		}
 	}
 	/* Expansion sound is filled up to the same point. */
 	if (GameExpSound.HiSync)
 		GameExpSound.HiSync(ChannelBC[0]);
 	for (i = 0; i < 4; i++)
 	{
-		if (wlcount[i] < 0 || wlcount[i] > 2048)
+		/* Up to the longest period of a pulse, the triangle and the
+		 * noise. */
+		static const int32_t longest[4] = { 4096, 4096, 2048, 4068 };
+		if (wlcount[i] < 0 || wlcount[i] > longest[i])
 		{
-			wlcount[i] = 2048;
+			wlcount[i] = longest[i];
 		}
 	}
 	for (i = 0; i < 2; i++)
@@ -1561,11 +1607,10 @@ void FCEUSND_LoadState(int version) {
 		{
 			RectDutyCount[i] = 7;
 		}
-	}
-
-	if (tristep > 32)
-	{
-		tristep &= 0x1F;
+		if (sqacc[i] < 0 || sqacc[i] > MAX_LQ_ACC)
+		{
+			sqacc[i] = 0;
+		}
 	}
 	SoundSchedule();
 }

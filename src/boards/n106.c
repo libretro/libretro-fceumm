@@ -366,7 +366,7 @@ static void DoNamcoSound(int32_t *WaveBuf, int Count) {
 					PlayIndex[P]++;
 					if (PlayIndex[P] >= lengo)
 						PlayIndex[P] = 0;
-					vco -= inc;
+					vco = (int32_t)((uint32_t)vco - (uint32_t)inc);
 					duff = IRAM[(((IRAM[0x46 + (P << 3)] + PlayIndex[P]) & 0xFF) >> 1)];
 					if ((IRAM[0x46 + (P << 3)] + PlayIndex[P]) & 1)
 						duff >>= 4;
@@ -374,7 +374,7 @@ static void DoNamcoSound(int32_t *WaveBuf, int Count) {
 					duff2 = GetExpOutput(SND_N163, (duff * envelope) >> 19);
 				}
 				WaveBuf[V >> 4] += duff2;
-				vco += 0x8000;
+				vco = (int32_t)((uint32_t)vco + 0x8000);
 			}
 			vcount[P] = vco;
 		}

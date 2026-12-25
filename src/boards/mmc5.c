@@ -480,7 +480,7 @@ static void MMC5_StateRestore(int version) {
 	for (x = 0; x < 2; x++) {
 		MMC5Sound.wl[x] &= 0x7FF;
 		/* Low quality counts in finer steps. */
-		if (FSettings.soundq >= 1 && MMC5Sound.vcount[x] > (2048 << 1))
+		if (MMC5Sound.vcount[x] < 0 || (FSettings.soundq >= 1 && MMC5Sound.vcount[x] > (2048 << 1)))
 			MMC5Sound.vcount[x] = 0;
 	}
 	MMC5Synco();

@@ -181,8 +181,12 @@ static void StateRestore(int version) {
 	int x;
 	/* Low quality counts in finer steps. */
 	for (x = 0; x < 3; x++)
-		if (FSettings.soundq >= 1 && vcount[x] > (4096 << 1))
+		if (vcount[x] < 0 || (FSettings.soundq >= 1 && vcount[x] > (4096 << 1)))
 			vcount[x] = 0;
+	/* It is kept below a scanline's length. */
+	if (CycleCount < 0 || CycleCount >= 341)
+		CycleCount = 0;
+	IRQCount &= 0xFF;
 	Sync();
 }
 

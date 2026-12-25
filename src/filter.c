@@ -20,6 +20,9 @@
 #define SEXYFILTER2_REF_RATE 48000
 
 static uint32_t mrindex;
+/* The largest sample the taps can be applied to without overflow. */
+static int32_t history_limit;
+#define NEOFILTER_TAPS ((FSettings.soundq == 2) ? SQ2NCOEFFS : NCOEFFS)
 static uint32_t mrratio;
 
 int64_t sexyfilter_acc1 = 0, sexyfilter_acc2 = 0;
@@ -208,6 +211,8 @@ void MakeFilters(int32_t rate) {
 
 	int32_t *tmp;
 	int32_t x;
+	int32_t most;
+	int64_t sum = 0;
 	uint32_t nco;
 	uint32_t idx;
 
@@ -243,6 +248,17 @@ void MakeFilters(int32_t rate) {
 	else
 		for (x = 0; x < (NCOEFFS >> 1); x++)
 			coeffs[x] = coeffs[NCOEFFS - 1 - x] = tmp[x];
+
+	most = 1;
+	for (x = 0; x < (int32_t)(NEOFILTER_TAPS >> 1); x++) {
+		int32_t c = tmp[x] < 0 ? -tmp[x] : tmp[x];
+		if (c > most)
+			most = c;
+		sum += 2 * (int64_t)c;
+	}
+	history_limit = 0x7FFFFFFF / most;
+	if (history_limit > 0x7FFFFFFF * (int64_t)64 / sum)
+		history_limit = (int32_t)(0x7FFFFFFF * (int64_t)64 / sum);
 }
 
 /* Savestate chunk for the high-quality path: the resampling phase and
@@ -250,7 +266,6 @@ void MakeFilters(int32_t rate) {
  * first taps + 1 samples of WaveHi), as little-endian 32-bit values.
  * Nothing is kept in low-quality mode, whose state is in the SFORMAT
  * tables. */
-#define NEOFILTER_TAPS ((FSettings.soundq == 2) ? SQ2NCOEFFS : NCOEFFS)
 #define NEOFILTER_CHUNK_HEADER 8
 
 static void neofilter_put32(uint8_t *d, uint32_t v) {
@@ -310,8 +325,14 @@ static void neofilter_chunk_load(const uint8_t *src, size_t len) {
 	}
 	mrindex = phase;
 	src += NEOFILTER_CHUNK_HEADER;
-	for (i = 0; i < count; i++)
-		WaveHi[i] = (int32_t)neofilter_get32(src + i * 4);
+	for (i = 0; i < count; i++) {
+		int32_t s = (int32_t)neofilter_get32(src + i * 4);
+		if (s > history_limit)
+			s = history_limit;
+		else if (s < -history_limit)
+			s = -history_limit;
+		WaveHi[i] = s;
+	}
 }
 
 const fceuss_host_chunk_t neofilter_state_chunk = {

@@ -480,7 +480,7 @@ static void FASTAPASS(1) RefreshLine(int lastpixel) {
 
 	if (!ScreenON && !SpriteON) {
 		uint32_t tem;
-		tem = Pal[0] | (Pal[0] << 8) | (Pal[0] << 16) | (Pal[0] << 24);
+		tem = Pal[0] | (Pal[0] << 8) | (Pal[0] << 16) | ((uint32_t)Pal[0] << 24);
 		tem |= 0x40404040;
 		FCEU_dwmemset(Pline, tem, numtiles * 8);
 		P += numtiles * 8;
@@ -591,7 +591,7 @@ static void FASTAPASS(1) RefreshLine(int lastpixel) {
 	RefreshAddr = smorkus;
 	if (firsttile <= 2 && 2 < lasttile && !(PPU[1] & 2)) {
 		uint32_t tem;
-		tem = Pal[0] | (Pal[0] << 8) | (Pal[0] << 16) | (Pal[0] << 24);
+		tem = Pal[0] | (Pal[0] << 8) | (Pal[0] << 16) | ((uint32_t)Pal[0] << 24);
 		tem |= 0x40404040;
 		*(uint32_t*)Plinef = *(uint32_t*)(Plinef + 4) = tem;
 	}
@@ -599,7 +599,7 @@ static void FASTAPASS(1) RefreshLine(int lastpixel) {
 	if (!ScreenON) {
 		uint32_t tem;
 		int tstart, tcount;
-		tem = Pal[0] | (Pal[0] << 8) | (Pal[0] << 16) | (Pal[0] << 24);
+		tem = Pal[0] | (Pal[0] << 8) | (Pal[0] << 16) | ((uint32_t)Pal[0] << 24);
 		tem |= 0x40404040;
 
 		tcount = lasttile - firsttile;
@@ -686,7 +686,7 @@ static void DoLine(void)
 
 	if (rendis & 2) {/* User asked to not display background data. */
 		uint32_t tem;
-		tem = Pal[0] | (Pal[0] << 8) | (Pal[0] << 16) | (Pal[0] << 24);
+		tem = Pal[0] | (Pal[0] << 8) | (Pal[0] << 16) | ((uint32_t)Pal[0] << 24);
 		tem |= 0x40404040;
 		FCEU_dwmemset(target, tem, 256);
 	}
@@ -1378,6 +1378,10 @@ void FCEUPPU_LoadState(int version) {
 	spr_lines_dirty = 1;
 	TempAddr = TempAddrT;
 	RefreshAddr = RefreshAddrT;
+	XOffset &= 7;
+	kook &= 1;
+	if (ppudead > 2)
+		ppudead = 0;
 }
 
 SFORMAT FCEUPPU_STATEINFO[] = {
