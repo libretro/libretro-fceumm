@@ -294,6 +294,7 @@ void GenMMC3Close(void) {
 }
 
 void GenMMC3_Init(CartInfo *info, int prg, int chr, int wram, int battery) {
+	isRevB = 1;
 	pwrap = GENPWRAP;
 	cwrap = GENCWRAP;
 	mwrap = GENMWRAP;
@@ -357,10 +358,9 @@ void Mapper4_Init(CartInfo *info) {
 		FCEU_printf("Low-G-Man can not work normally in the iNES format.\nThis game has been recognized by its CRC32 value, and the appropriate changes will be made so it will run.\nIf you wish to hack this game, you should use the UNIF format for your hack.\n\n");
 		ws = 0;
 	}
+	GenMMC3_Init(info, 512, 256, ws, info->battery);
 	if (info->CRC32 == 0x97b6cb19)
 		isRevB = 0;
-
-	GenMMC3_Init(info, 512, 256, ws, info->battery);
 	info->Power = M4Power;
 	hackm4 = info->mirror;
 }
@@ -471,7 +471,7 @@ static void M44CW(uint32_t A, uint8_t V) {
 
 static DECLFW(M44Write) {
 	if (A & 1) {
-		EXPREGS[0] = V & 7;
+		EXPREGS[0] = (V & 7) < 6 ? V & 7 : 6; /* the last block has two numbers */
 		FixMMC3PRG(MMC3_cmd);
 		FixMMC3CHR(MMC3_cmd);
 	} else
@@ -804,7 +804,7 @@ void Mapper74_Init(CartInfo *info) {
 
 /* ---------------------------- Mapper 114 ------------------------------ */
 
-static uint8_t cmdin, type_Boogerman = 0;
+static uint8_t type_Boogerman = 0;
 uint8_t boogerman_perm[8] = { 0, 2, 5, 3, 6, 1, 7, 4 };
 uint8_t m114_perm[8] = { 0, 3, 1, 5, 6, 7, 2, 4 };
 
@@ -827,8 +827,8 @@ static void M114CWRAP(uint32_t A, uint8_t V) {
 static DECLFW(M114Write) {
 	switch (A & 0xE001) {
 	case 0x8001: MMC3_CMDWrite(0xA000, V); break;
-	case 0xA000: MMC3_CMDWrite(0x8000, (V & 0xC0) | (m114_perm[V & 7])); cmdin = 1; break;
-	case 0xC000: if (!cmdin) break; MMC3_CMDWrite(0x8001, V); cmdin = 0; break;
+	case 0xA000: MMC3_CMDWrite(0x8000, (V & 0xC0) | (m114_perm[V & 7])); break;
+	case 0xC000: MMC3_CMDWrite(0x8001, V); break;
 	case 0xA001: IRQLatch = V; break;
 	case 0xC001: IRQReload = 1; break;
 	case 0xE000: X6502_IRQEnd(FCEU_IQEXT); IRQa = 0; break;
@@ -838,8 +838,8 @@ static DECLFW(M114Write) {
 
 static DECLFW(BoogermanWrite) {
 	switch (A & 0xE001) {
-	case 0x8001: if (!cmdin) break; MMC3_CMDWrite(0x8001, V); cmdin = 0; break;
-	case 0xA000: MMC3_CMDWrite(0x8000, (V & 0xC0) | (boogerman_perm[V & 7])); cmdin = 1; break;
+	case 0x8001: MMC3_CMDWrite(0x8001, V); break;
+	case 0xA000: MMC3_CMDWrite(0x8000, (V & 0xC0) | (boogerman_perm[V & 7])); break;
 	case 0xA001: IRQReload = 1; break;
 	case 0xC000: MMC3_CMDWrite(0xA000, V); break;
 	case 0xC001: IRQLatch = V; break;
@@ -855,6 +855,7 @@ static DECLFW(M114ExWrite) {
 		else
 			EXPREGS[0] = V;
 		FixMMC3PRG(MMC3_cmd);
+		FixMMC3CHR(MMC3_cmd);
 	}
 }
 
@@ -873,17 +874,16 @@ static void M114Reset(void) {
 }
 
 void Mapper114_Init(CartInfo *info) {
-	isRevB = 0;
 	/* Use NES 2.0 submapper to identify scrambling pattern, otherwise CRC32 for Boogerman and test rom */
 	type_Boogerman = info->iNES2? (info->submapper ==1): (info->CRC32 ==0x80eb1839 || info->CRC32 ==0x071e4ee8);
 
 	GenMMC3_Init(info, 256, 256, 0, 0);
+	isRevB = 0;
 	pwrap = M114PWRAP;
 	cwrap = M114CWRAP;
 	info->Power = M114Power;
 	info->Reset = M114Reset;
-	AddExState(EXPREGS, 1, 0, "EXPR");
-	AddExState(&cmdin, 1, 0, "CMDI");
+	AddExState(EXPREGS, 2, 0, "EXPR");
 }
 
 /* ---------------------------- Mapper 115 KN-658 board ------------------------------ */
@@ -1140,11 +1140,11 @@ static void M197S3CW(uint32_t A, uint8_t V) {
 }
 
 static void M197S3PW(uint32_t A, uint8_t V) {
-	setprg8(A, V &(EXPREGS[0] &8? 0x0F: 0x1F) | EXPREGS[0] <<4);
+	setprg8(A, EXPREGS[0] &8? V &0x0F | EXPREGS[0] <<4 &0x10: V &0x1F);
 }
 
 static DECLFW(Mapper197S3Write) {
-	if (A001B &0x80) {
+	if (MMC3CanWriteToWRAM()) {
 		EXPREGS[0] =V;
 		FixMMC3PRG(MMC3_cmd);
 		FixMMC3CHR(MMC3_cmd);
@@ -1187,11 +1187,11 @@ static void M198Power(void) {
 	SetReadHandler(0x5000, 0x5fff, CartBR);
 }
 
+/* 512 KiB in one chip and 128 KiB, with the fixed banks, in another */
 static void M198PW(uint32_t A, uint8_t V) {
-	if (V >= 0x50)	/* Tenchi o Kurau II - Shokatsu Koumei Den (J) (C).nes */
-		setprg8(A, V & 0x4F);
-	else
-		setprg8(A, V);
+	if (PRGsize[0] > 0x80000)
+		V &= V & 0x40 ? 0x4F : 0x3F;
+	setprg8(A, V);
 }
 
 void Mapper198_Init(CartInfo *info) {
@@ -1258,17 +1258,22 @@ static void GN45_Init(CartInfo *info) {
 static void M245CW(uint32_t A, uint8_t V) {
 	if (!UNIFchrrama)	/* Yong Zhe Dou E Long - Dragon Quest VI (As).nes NEEDS THIS for RAM cart */
 		setchr1(A, V & 7);
-	EXPREGS[0] = V;
-	FixMMC3PRG(MMC3_cmd);
 }
 
+/* PRG A19 is CHR A11, from the bank at PPU $0000. */
 static void M245PW(uint32_t A, uint8_t V) {
-	setprg8(A, (V & 0x3F) | ((EXPREGS[0] & 2) << 5));
+	setprg8(A, (V & 0x3F) | ((DRegBuf[MMC3_cmd & 0x80 ? 2 : 0] & 2) << 5));
+}
+
+static DECLFW(M245Write) {
+	MMC3_CMDWrite(A, V);
+	if (A < 0xA000)
+		FixMMC3PRG(MMC3_cmd);
 }
 
 static void M245Power(void) {
-	EXPREGS[0] = 0;
 	GenMMC3Power();
+	SetWriteHandler(0x8000, 0xBFFF, M245Write);
 }
 
 void Mapper245_Init(CartInfo *info) {
@@ -1276,27 +1281,37 @@ void Mapper245_Init(CartInfo *info) {
 	cwrap = M245CW;
 	pwrap = M245PW;
 	info->Power = M245Power;
-	AddExState(EXPREGS, 1, 0, "EXPR");
 }
 
 /* ---------------------------- Mapper 249 ------------------------------ */
 
+/* The register selects which bit of a bank number each address line gets. */
+static uint32_t M249Scramble(const uint8_t *lines, int count, uint32_t V) {
+	uint32_t out = 0;
+	while (count--)
+		out = out << 1 | (V >> lines[count] & 1);
+	return out;
+}
+
+static const uint8_t M249CHR[8][6] = {
+	{ 2, 3, 4, 5, 6, 7 }, { 5, 6, 7, 4, 3, 2 }, { 3, 7, 6, 2, 4, 5 }, { 4, 5, 7, 6, 2, 3 },
+	{ 3, 4, 2, 5, 7, 6 }, { 2, 3, 7, 4, 5, 6 }, { 6, 7, 2, 3, 4, 5 }, { 5, 4, 3, 2, 6, 7 }
+};
+
 static void M249PW(uint32_t A, uint8_t V) {
-	if (EXPREGS[0] & 0x2) {
-		if (V < 0x20)
-			V = (V & 1) | ((V >> 3) & 2) | ((V >> 1) & 4) | ((V << 2) & 8) | ((V << 2) & 0x10);
-		else {
-			V -= 0x20;
-			V = (V & 3) | ((V >> 1) & 4) | ((V >> 4) & 8) | ((V >> 2) & 0x10) | ((V << 3) & 0x20) | ((V << 2) & 0xC0);
-		}
-	}
+	static const uint8_t lines[4][4] = {
+		{ 1, 2, 3, 4 }, { 2, 1, 4, 3 }, { 4, 3, 1, 2 }, { 3, 4, 2, 1 }
+	};
+	if ((EXPREGS[0] & 3) == 2 && V >= 0x20) {
+		V -= 0x20;
+		V = (V & 3) | M249Scramble(M249CHR[2], 6, V) << 2;
+	} else
+		V = (V & 0xE1) | M249Scramble(lines[EXPREGS[0] & 3], 4, V) << 1;
 	setprg8(A, V);
 }
 
 static void M249CW(uint32_t A, uint8_t V) {
-	if (EXPREGS[0] & 0x2)
-		V = (V & 3) | ((V >> 1) & 4) | ((V >> 4) & 8) | ((V >> 2) & 0x10) | ((V << 3) & 0x20) | ((V << 2) & 0xC0);
-	setchr1(A, V);
+	setchr1(A, (V & 3) | M249Scramble(M249CHR[EXPREGS[0] & 7], 6, V) << 2);
 }
 
 static DECLFW(M249Write) {
@@ -1308,7 +1323,7 @@ static DECLFW(M249Write) {
 static void M249Power(void) {
 	EXPREGS[0] = 0;
 	GenMMC3Power();
-	SetWriteHandler(0x5000, 0x5000, M249Write);
+	SetWriteHandler(0x5000, 0x5FFF, M249Write);
 }
 
 void Mapper249_Init(CartInfo *info) {

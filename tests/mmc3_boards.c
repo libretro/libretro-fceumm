@@ -1,0 +1,526 @@
+/* Which banks boards built around the MMC3 select, with generated images (no
+ * external ROMs).
+ *
+ * The image makes the writes of a case, then keeps reading which 8 KiB PRG
+ * banks and 1 KiB CHR banks it sees. Every bank holds its number. Besides
+ * the outer registers of the boards this covers a state that is loaded into
+ * another game, and the interrupts of a game played after one with an
+ * MMC3A, on which a latch of 0 gives none.
+ *
+ * Linux:
+ *   cc -std=c89 -pedantic -Wall -O1 \
+ *      -Isrc/drivers/libretro/libretro-common/include \
+ *      tests/mmc3_boards.c -o mmc3_boards -ldl
+ *   ./mmc3_boards ./fceumm_libretro.so
+ * MSYS2 MINGW64:
+ *   cc -std=c89 -pedantic -Wall -O1 \
+ *      -Isrc/drivers/libretro/libretro-common/include \
+ *      tests/mmc3_boards.c -o mmc3_boards.exe
+ *   ./mmc3_boards.exe ./fceumm_libretro.dll */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "libretro.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#define LIB_OPEN(p)    ((void *)LoadLibraryA(p))
+#else
+#include <dlfcn.h>
+#define LIB_OPEN(p)    dlopen((p), RTLD_NOW | RTLD_LOCAL)
+#endif
+
+#define ROM_NAME  "mmc3_boards_test.nes"
+#define PRG_BANK  0x2000
+#define CHR_BANK  0x0400
+#define PROGRAM   0x1000   /* where in every PRG bank it is stored */
+#define CODE      0x0300   /* where in RAM it runs */
+#define CODE_SIZE 0x0300
+#define RESULT    0x0200   /* PRG numbers, then CHR numbers of two bytes */
+#define IRQ_SEEN  0x0040
+#define NUMBER    0x1FF0
+
+#define X     (-1)         /* any */
+#define RAM   0xEE         /* what is written to CHR RAM */
+
+/* ---- cases ---- */
+
+typedef struct
+{
+   unsigned addr;          /* below $2000 it is a PPU address */
+   unsigned data;
+} write_t;
+
+typedef struct
+{
+   const char *name;
+   unsigned mapper;
+   int submapper;          /* -1 for an iNES header */
+   unsigned prg, chr;      /* banks of 16 KiB and 8 KiB */
+   write_t writes[24];
+   int prg_banks[4];
+   int chr_banks[8];
+} case_t;
+
+static const case_t cases[] = {
+   { "44: block 7 is block 6", 44, -1, 64, 128,
+      { { 0xA001, 0x87 }, { 0x8000, 0 }, { 0x8001, 0x04 }, { 0x8000, 6 }, { 0x8001, 0x15 } },
+      { 0x75, X, 0x7E, 0x7F }, { 0x304, 0x305, X, X, X, X, X, X } },
+   { "44: block 5", 44, -1, 64, 128,
+      { { 0xA001, 0x85 }, { 0x8000, 0 }, { 0x8001, 0x84 }, { 0x8000, 6 }, { 0x8001, 0x15 } },
+      { 0x55, X, 0x5E, 0x5F }, { 0x284, 0x285, X, X, X, X, X, X } },
+   { "114: two banks after one select", 114, 0, 16, 64,
+      { { 0xA000, 6 }, { 0xC000, 8 }, { 0xC000, 9 } },     /* index 6 is R2 */
+      { X, X, X, X }, { X, X, X, X, 9, X, X, X } },
+   { "114: the CHR register works at once", 114, 0, 16, 64,
+      { { 0xA000, 6 }, { 0xC000, 9 }, { 0x6001, 1 } },
+      { X, X, X, X }, { X, X, X, X, 0x109, X, X, X } },
+   { "191: a register for 256 KiB of CHR", 191, -1, 16, 32,
+      { { 0x90AA, 1 }, { 0x8000, 2 }, { 0x8001, 5 } },
+      { X, X, 0x1A, 0x1B }, { X, X, X, X, 0x85, X, X, X } },
+   { "191: and at its mirrors", 191, -1, 16, 32,
+      { { 0x9FAA, 2 }, { 0x8000, 2 }, { 0x8001, 5 } },
+      { X, X, 0x1C, 0x1D }, { X, X, X, X, 0x85, X, X, X } },
+   { "191: at power-on it selects 0", 191, -1, 16, 32,
+      { { 0x8000, 2 }, { 0x8001, 5 } },
+      { X, X, 0x18, 0x19 }, { X, X, X, X, 0x85, X, X, X } },
+   { "191: none for 128 KiB of CHR", 191, -1, 16, 16,
+      { { 0x90AA, 1 }, { 0x8000, 2 }, { 0x8001, 5 } },
+      { X, X, 0x1E, 0x1F }, { X, X, X, X, 5, X, X, X } },
+   { "195: RAM at $0A after $C8", 195, -1, 32, 32,
+      { { 0x8000, 2 }, { 0x8001, 0xC8 }, { 0x1000, 0 }, { 0x8000, 3 }, { 0x8001, 0x0A },
+        { 0x1400, RAM }, { 0x8000, 4 }, { 0x8001, 0x04 } },
+      { X, X, X, X }, { X, X, X, X, 0xC8, RAM, 4, X } },
+   { "197: 128 KiB blocks if bit 3 says so", 197, 3, 16, 64,
+      { { 0xA001, 0x80 }, { 0x6000, 0x09 }, { 0x8000, 6 }, { 0x8001, 2 } },
+      { 0x12, X, 0x1E, 0x1F }, { X, X, X, X, X, X, X, X } },
+   { "197: and all 256 KiB if not", 197, 3, 16, 64,
+      { { 0xA001, 0x80 }, { 0x6000, 0x01 }, { 0x8000, 6 }, { 0x8001, 2 } },
+      { 2, X, 0x1E, 0x1F }, { X, X, X, X, X, X, X, X } },
+   { "197: the register has RAM's protection", 197, 3, 16, 64,
+      { { 0xA001, 0xC0 }, { 0x6000, 0x09 }, { 0x8000, 6 }, { 0x8001, 2 } },
+      { 2, X, 0x1E, 0x1F }, { X, X, X, X, X, X, X, X } },
+   { "198: bit 6 selects the chip", 198, -1, 40, 0,
+      { { 0x8000, 6 }, { 0x8001, 0xA5 }, { 0x8000, 7 }, { 0x8001, 0x73 } },
+      { 0x25, 0x43, 0x4E, 0x4F }, { X, X, X, X, X, X, X, X } },
+   { "205: block 1", 205, -1, 32, 64,
+      { { 0xA001, 0x80 }, { 0x6000, 1 }, { 0x8000, 2 }, { 0x8001, 5 }, { 0x8000, 6 }, { 0x8001, 2 } },
+      { 0x12, X, 0x1E, 0x1F }, { X, X, X, X, 0x85, X, X, X } },
+   { "205: block 3", 205, -1, 32, 64,
+      { { 0xA001, 0x80 }, { 0x6000, 3 }, { 0x8000, 2 }, { 0x8001, 5 }, { 0x8000, 6 }, { 0x8001, 2 } },
+      { 0x32, X, 0x3E, 0x3F }, { X, X, X, X, 0x185, X, X, X } },
+   { "245: the bank at $0000 selects the half", 245, -1, 64, 0,
+      { { 0x8000, 0 }, { 0x8001, 2 }, { 0x8000, 5 }, { 0x8001, 0 }, { 0x8000, 6 }, { 0x8001, 3 } },
+      { 0x43, X, 0x7E, 0x7F }, { X, X, X, X, X, X, X, X } },
+   { "245: and with CHR inverted", 245, -1, 64, 0,
+      { { 0x8000, 2 }, { 0x8001, 2 }, { 0x8000, 0 }, { 0x8001, 0 }, { 0x8000, 6 }, { 0x8001, 3 },
+        { 0x8000, 0xC6 } },
+      { 0x7E, X, 0x43, 0x7F }, { X, X, X, X, X, X, X, X } },
+   { "249: pattern 1", 249, -1, 16, 32,
+      { { 0x5000, 1 }, { 0x8000, 2 }, { 0x8001, 0x04 }, { 0x8000, 6 }, { 0x8001, 0x02 } },
+      { 0x04, X, 0x1E, 0x1F }, { X, X, X, X, 0x80, X, X, X } },
+   { "249: pattern 2", 249, -1, 16, 32,
+      { { 0x5000, 2 }, { 0x8000, 2 }, { 0x8001, 0x04 }, { 0x8000, 6 }, { 0x8001, 0x02 } },
+      { 0x08, X, 0x1E, 0x1F }, { X, X, X, X, 0x20, X, X, X } },
+   { "249: pattern 7, at another address", 249, -1, 16, 32,
+      { { 0x5ABC, 7 }, { 0x8000, 2 }, { 0x8001, 0x04 }, { 0x8000, 6 }, { 0x8001, 0x02 } },
+      { 0x10, X, 0x1E, 0x1F }, { X, X, X, X, 0x20, X, X, X } }
+};
+
+/* The CHR register is not written by the game the state is loaded into. */
+static const case_t saved = { "114: a state has both registers", 114, 0, 16, 64,
+   { { 0x6001, 1 }, { 0xA000, 6 }, { 0xC000, 9 } },
+   { X, X, X, X }, { X, X, X, X, 0x109, X, X, X } };
+static const case_t other = { "", 114, 0, 16, 64, { { 0x6001, 0 } },
+   { X, X, X, X }, { X, X, X, X, X, X, X, X } };
+
+/* $E001 with a latch of 0 */
+static const case_t mmc3a = { "", 12, 0, 16, 32,
+   { { 0xC000, 0 }, { 0xC001, 0 }, { 0xE001, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X } };
+static const case_t mmc3  = { "", 4, -1, 16, 32,
+   { { 0xC000, 0 }, { 0xC001, 0 }, { 0xE001, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X } };
+
+/* ---- frontend ---- */
+
+static int failed;
+
+static void check(int ok, const char *what)
+{
+   printf("%-46s %s\n", what, ok ? "ok" : "FAIL");
+   if (!ok)
+      failed = 1;
+}
+
+static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)
+{
+   (void)data; (void)w; (void)h; (void)pitch;
+}
+
+static void audio_cb(int16_t l, int16_t r)
+{
+   (void)l; (void)r;
+}
+
+static size_t audio_batch_cb(const int16_t *d, size_t frames)
+{
+   (void)d;
+   return frames;
+}
+
+static void input_poll_cb(void) { }
+
+static int16_t input_state_cb(unsigned port, unsigned dev, unsigned idx, unsigned id)
+{
+   (void)port; (void)dev; (void)idx; (void)id;
+   return 0;
+}
+
+static void log_cb(enum retro_log_level level, const char *fmt, ...)
+{
+   (void)level; (void)fmt;
+}
+
+static bool env_cb(unsigned cmd, void *data)
+{
+   switch (cmd)
+   {
+      case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+         return true;
+      case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+      case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+         *(const char **)data = ".";
+         return true;
+      case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+         ((struct retro_log_callback *)data)->log = log_cb;
+         return true;
+      default:
+         return false;
+   }
+}
+
+/* ---- generated content ---- */
+
+static int write_file(const char *path, const unsigned char *data, size_t size)
+{
+   FILE *f = fopen(path, "wb");
+   int ok;
+   if (!f)
+      return 0;
+   ok = fwrite(data, 1, size, f) == size;
+   return fclose(f) == 0 && ok;
+}
+
+static unsigned char code[CODE_SIZE];
+static unsigned pc;
+
+static void op(unsigned o, unsigned v)
+{
+   code[pc++] = (unsigned char)o;
+   code[pc++] = (unsigned char)v;
+}
+
+static void op_abs(unsigned o, unsigned a)
+{
+   op(o, a & 0xFF);
+   code[pc++] = (unsigned char)(a >> 8);
+}
+
+static void store(unsigned addr, unsigned data)
+{
+   op(0xA9, data);
+   op_abs(0x8D, addr);
+}
+
+static void ppu_addr(unsigned addr)
+{
+   store(0x2006, addr >> 8);
+   store(0x2006, addr & 0xFF);
+}
+
+static int write_program(const case_t *t)
+{
+   unsigned i, loop;
+
+   memset(code, 0xEA, sizeof(code));
+   pc = 0;
+   for (i = 0; t->writes[i].addr; i++)
+   {
+      if (t->writes[i].addr >= 0x2000)
+         store(t->writes[i].addr, t->writes[i].data);
+      else
+      {
+         ppu_addr(t->writes[i].addr);
+         store(0x2007, t->writes[i].data);
+      }
+   }
+   loop = CODE + pc;
+   for (i = 0; i < 4; i++)
+   {
+      op_abs(0xAD, 0x8000 + i * PRG_BANK + NUMBER);
+      op_abs(0x8D, RESULT + i);
+   }
+   for (i = 0; i < 8; i++)
+   {
+      ppu_addr(i * CHR_BANK);
+      op_abs(0xAD, 0x2007);
+      op_abs(0xAD, 0x2007);
+      op_abs(0x8D, RESULT + 4 + i * 2);
+      op_abs(0xAD, 0x2007);
+      op_abs(0x8D, RESULT + 5 + i * 2);
+   }
+   if (t->writes[0].addr == 0xC000)             /* wait for an interrupt */
+   {
+      store(0x2000, 0x08);
+      store(0x2001, 0x18);
+      op(0x58, 0xEA);                           /* cli */
+      loop = CODE + pc;
+   }
+   op_abs(0x4C, loop);
+   return pc <= sizeof(code);
+}
+
+static int write_rom(const case_t *t)
+{
+   static const unsigned char boot[] = {
+      0x78, 0xD8, 0xA2, 0xFF, 0x9A,             /* sei; cld; stack */
+      0xA9, 0x00, 0x8D, 0x00, 0x20, 0x8D, 0x01, 0x20, 0x85, IRQ_SEEN,
+      0xA9, 0x40, 0x8D, 0x17, 0x40,
+      0x2C, 0x02, 0x20, 0x10, 0xFB,             /* two vertical blanks */
+      0x2C, 0x02, 0x20, 0x10, 0xFB,
+      0xA2, 0x00,
+      0xBD, 0x00, 0xF0, 0x9D, 0x00, 0x03,       /* copy to $0300-$05FF */
+      0xBD, 0x00, 0xF1, 0x9D, 0x00, 0x04,
+      0xBD, 0x00, 0xF2, 0x9D, 0x00, 0x05,
+      0xE8, 0xD0, 0xEB,
+      0x4C, 0x00, 0x03 };
+   static const unsigned char irq[] = {
+      0xA9, 0x01, 0x85, IRQ_SEEN, 0x8D, 0x00, 0xE0, 0x40 };
+   size_t prg          = (size_t)t->prg * 0x4000;
+   size_t chr          = (size_t)t->chr * 0x2000;
+   unsigned char *rom  = (unsigned char *)calloc(1, 16 + prg + chr);
+   unsigned bank;
+   int ok;
+
+   if (!rom || !write_program(t))
+   {
+      free(rom);
+      return 0;
+   }
+   memcpy(rom, "NES\x1A", 4);
+   rom[4] = (unsigned char)t->prg;
+   rom[5] = (unsigned char)t->chr;
+   rom[6] = (unsigned char)(t->mapper << 4);
+   rom[7] = (unsigned char)(t->mapper & 0xF0);
+   if (t->submapper >= 0)
+   {
+      rom[7] |= 0x08;
+      rom[8]  = (unsigned char)(t->submapper << 4);
+      rom[10] = 0x07;                           /* 8 KiB of PRG RAM */
+   }
+   for (bank = 0; bank < prg / PRG_BANK; bank++)
+   {
+      unsigned char *p = rom + 16 + bank * PRG_BANK;
+      memcpy(p + PROGRAM, code, sizeof(code));
+      memcpy(p + 0x1F00, boot, sizeof(boot));
+      memcpy(p + 0x1F80, irq, sizeof(irq));
+      p[NUMBER] = (unsigned char)bank;
+      p[0x1FFC] = 0x00;
+      p[0x1FFE] = 0x80;
+      p[0x1FFB] = p[0x1FFD] = p[0x1FFF] = 0xFF;
+   }
+   for (bank = 0; bank < chr / CHR_BANK; bank++)
+   {
+      unsigned char *p = rom + 16 + prg + bank * CHR_BANK;
+      p[0] = (unsigned char)bank;
+      p[1] = (unsigned char)(bank >> 8);
+   }
+   ok = write_file(ROM_NAME, rom, 16 + prg + chr);
+   free(rom);
+   return ok;
+}
+
+/* ---- test ---- */
+
+typedef struct
+{
+   void (*set_environment)(retro_environment_t);
+   void (*set_video_refresh)(retro_video_refresh_t);
+   void (*set_audio_sample)(retro_audio_sample_t);
+   void (*set_audio_sample_batch)(retro_audio_sample_batch_t);
+   void (*set_input_poll)(retro_input_poll_t);
+   void (*set_input_state)(retro_input_state_t);
+   void (*init)(void);
+   void (*deinit)(void);
+   bool (*load_game)(const struct retro_game_info *);
+   void (*unload_game)(void);
+   void (*run)(void);
+   void *(*get_memory_data)(unsigned);
+   size_t (*serialize_size)(void);
+   bool (*serialize)(void *, size_t);
+   bool (*unserialize)(const void *, size_t);
+} core_t;
+
+static core_t c;
+
+/* The symbol is copied out as the type the loader returns: casting a
+ * function pointer to void * is not C89. */
+static int load_sym(void *lib, const char *name, void *dst)
+{
+#ifdef _WIN32
+   FARPROC p = GetProcAddress((HMODULE)lib, name);
+#else
+   void *p = dlsym(lib, name);
+#endif
+   if (!p)
+   {
+      fprintf(stderr, "missing %s\n", name);
+      return 0;
+   }
+   memcpy(dst, &p, sizeof(p));
+   return 1;
+}
+
+static int load_core(void *lib)
+{
+   return load_sym(lib, "retro_set_environment", &c.set_environment)
+         && load_sym(lib, "retro_set_video_refresh", &c.set_video_refresh)
+         && load_sym(lib, "retro_set_audio_sample", &c.set_audio_sample)
+         && load_sym(lib, "retro_set_audio_sample_batch", &c.set_audio_sample_batch)
+         && load_sym(lib, "retro_set_input_poll", &c.set_input_poll)
+         && load_sym(lib, "retro_set_input_state", &c.set_input_state)
+         && load_sym(lib, "retro_init", &c.init)
+         && load_sym(lib, "retro_deinit", &c.deinit)
+         && load_sym(lib, "retro_load_game", &c.load_game)
+         && load_sym(lib, "retro_unload_game", &c.unload_game)
+         && load_sym(lib, "retro_run", &c.run)
+         && load_sym(lib, "retro_get_memory_data", &c.get_memory_data)
+         && load_sym(lib, "retro_serialize_size", &c.serialize_size)
+         && load_sym(lib, "retro_serialize", &c.serialize)
+         && load_sym(lib, "retro_unserialize", &c.unserialize);
+}
+
+static int load_game(const char *path)
+{
+   struct retro_game_info gi;
+   memset(&gi, 0, sizeof(gi));
+   gi.path = path;
+   return c.load_game(&gi);
+}
+
+static unsigned ram(unsigned addr)
+{
+   return ((const unsigned char *)c.get_memory_data(RETRO_MEMORY_SYSTEM_RAM))[addr];
+}
+
+/* Leaves the game running. */
+static int play(const case_t *t)
+{
+   int frames;
+
+   if (!write_rom(t) || !load_game(ROM_NAME))
+      return 0;
+   for (frames = 0; frames < 10; frames++)
+      c.run();
+   return 1;
+}
+
+static int as_expected(const case_t *t)
+{
+   int i;
+   int ok = 1;
+
+   for (i = 0; i < 4; i++)
+   {
+      int got = (int)ram(RESULT + i);
+      if (t->prg_banks[i] != X && t->prg_banks[i] != got)
+      {
+         printf("  PRG at $%04x is bank $%x, not $%x\n", 0x8000 + i * PRG_BANK, got,
+               t->prg_banks[i]);
+         ok = 0;
+      }
+   }
+   for (i = 0; i < 8; i++)
+   {
+      int got = (int)ram(RESULT + 4 + i * 2);
+      if (t->chr_banks[i] != RAM)
+         got |= (int)ram(RESULT + 5 + i * 2) << 8;
+      if (t->chr_banks[i] != X && t->chr_banks[i] != got)
+      {
+         printf("  CHR at $%04x is bank $%x, not $%x\n", i * CHR_BANK, got, t->chr_banks[i]);
+         ok = 0;
+      }
+   }
+   return ok;
+}
+
+static void test_state(void)
+{
+   size_t size;
+   void *state;
+   int i;
+   int ok = 0;
+
+   if (!play(&saved))
+   {
+      check(0, saved.name);
+      return;
+   }
+   size  = c.serialize_size();
+   state = malloc(size);
+   if (state && c.serialize(state, size))
+   {
+      c.unload_game();
+      ok = play(&other) && c.unserialize(state, size);
+      for (i = 0; i < 3; i++)
+         c.run();
+      ok = ok && as_expected(&saved);
+   }
+   free(state);
+   c.unload_game();
+   check(ok, saved.name);
+}
+
+static void test_irq(void)
+{
+   int ok = play(&mmc3a) && !ram(IRQ_SEEN);
+
+   c.unload_game();
+   check(ok, "12: no interrupts with a latch of 0");
+   ok = play(&mmc3) && ram(IRQ_SEEN);
+   c.unload_game();
+   check(ok, "4: interrupts, after a game without");
+}
+
+int main(int argc, char **argv)
+{
+   void *lib = LIB_OPEN(argc > 1 ? argv[1] : "./fceumm_libretro.so");
+   unsigned i;
+
+   if (!lib || !load_core(lib))
+   {
+      fprintf(stderr, "could not load the core\n");
+      return 1;
+   }
+   c.set_environment(env_cb);
+   c.set_video_refresh(video_cb);
+   c.set_audio_sample(audio_cb);
+   c.set_audio_sample_batch(audio_batch_cb);
+   c.set_input_poll(input_poll_cb);
+   c.set_input_state(input_state_cb);
+   c.init();
+
+   for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+   {
+      int ok = play(&cases[i]);
+      check(ok && as_expected(&cases[i]), cases[i].name);
+      if (ok)
+         c.unload_game();
+   }
+   test_state();
+   test_irq();
+
+   c.deinit();
+   remove(ROM_NAME);
+   printf("%s\n", failed ? "FAIL" : "PASS");
+   return failed;
+}

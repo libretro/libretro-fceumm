@@ -31,13 +31,13 @@ static void sync () {
 	int chrAND = reg &0x02? 0x7F: 0xFF;
 	int prgOR = reg <<4;
 	int chrOR = reg <<7;
-	MMC3_syncPRG(prgAND, prgOR &~prgAND);
-	MMC3_syncCHR(chrAND, chrOR &~chrAND);
+	MMC3_syncPRG(prgAND, prgOR);
+	MMC3_syncCHR(chrAND, chrOR);
 	MMC3_syncMirror();
 }
 
 static DECLFW (writeReg) {
-	reg = V;
+	reg = V &0x03;
 	if (reg &0x01 && pad &0x01) reg |= 0x02;
 	sync();
 }

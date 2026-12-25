@@ -24,7 +24,7 @@
 #include "asic_mmc3.h"
 #include "cartram.h"
 
-static uint8_t submapper;
+static uint8_t hasReg;
 static uint8_t reg;
 
 static void sync () {
@@ -53,18 +53,21 @@ static DECLFW (writeReg) {
 
 static void reset () {
 	RAM[0x110] =0;
-	reg = submapper == 1? 0x00: 0x03;
+	reg = hasReg? 0x00: 0x03;
 	MMC3_clear();
 }
 
 static void power () {
+	uint32_t addr;
 	MMC3_power();
-	SetWriteHandler(0x90AA, 0x90AA, writeReg);
+	if (hasReg)
+		for (addr = 0x90AA; addr < 0xA000; addr += 0x100) SetWriteHandler(addr, addr, writeReg);
 	reset();
 }
 
 void Mapper191_Init (CartInfo *info) {
-	submapper = info->submapper;
+	/* An iNES header can say it by having CHR ROM for the register to select. */
+	hasReg = info->iNES2? info->submapper == 1: CHRsize[0] > 0x20000;
 	MMC3_init(info, sync, MMC3_TYPE_SHARP, getPRGBank, NULL, NULL, NULL);
 	CartRAM_init(info, 8, 2);
 	info->Power = power;
