@@ -19,7 +19,9 @@ typedef struct {
 	uint32_t TL, FB, EG, ML, AR, DR, SL, RR, KR, KL, AM, PM, WF;
 } OPLL_PATCH;
 
-/* slot */
+/* slot. Savestates hold these as they are, so the layout is fixed: only
+ * 32-bit words, no pointers. The unused ones are where a build with 64-bit
+ * pointers had one. */
 typedef struct {
 	OPLL_PATCH patch;
 
@@ -30,7 +32,9 @@ typedef struct {
 	int32_t output[2];	/* Output value of slot */
 
 	/* for Phase Generator (PG) */
-	const uint16_t *sintbl;		/* Wavetable */
+	uint32_t unused0;
+	uint32_t wave;			/* Start of its wave in sintable */
+	uint32_t unused1;
 	uint32_t phase;		/* Phase */
 	uint32_t dphase;		/* Phase increment amount */
 	uint32_t pgout;		/* output */
@@ -46,6 +50,7 @@ typedef struct {
 	uint32_t eg_phase;	/* Phase */
 	uint32_t eg_dphase;	/* Phase increment amount */
 	uint32_t egout;		/* output */
+	uint32_t unused2;
 } OPLL_SLOT;
 
 /* Mask */

@@ -293,6 +293,23 @@ static INLINE void sf_flip(void *v, uint32_t s)
  * field contents to guess the byte order - is non-deterministic and
  * was rejected. */
 static int state_legacy_hostorder;
+
+/* Nonzero while loading a state from before version 9901, where some
+ * entries were not stored little-endian (FCEUSTATE_WAS_*). */
+static int state_before_9901;
+
+/* Put an entry just read from a state into host order. */
+static void sf_from_state(SFORMAT *sf)
+{
+   if (!(sf->s & RLSB) || state_legacy_hostorder)
+      return;
+   if (state_before_9901 && (sf->s & FCEUSTATE_WAS_RAW))
+      return;
+   if (state_before_9901 && (sf->s & FCEUSTATE_WAS_WHOLE))
+      FlipByteOrder((uint8_t *)sf->v, sf_size(sf->s));
+   else
+      sf_flip(sf->v, sf->s);
+}
 #endif
 
 extern SFORMAT FCEUPPU_STATEINFO[];
@@ -334,6 +351,12 @@ static int SubWrite(state_stream_t *mem, SFORMAT *sf)
          if(!(tmp = SubWrite(mem, (SFORMAT *)sf->v)))
             return(0);
          acc += tmp;
+         sf++;
+         continue;
+      }
+
+      if (sf->s & FCEUSTATE_LOADONLY)
+      {
          sf++;
          continue;
       }
@@ -437,11 +460,7 @@ static int ReadStateChunk(state_stream_t *mem, SFORMAT *sf, int size)
             return 0;
 
 #ifdef MSB_FIRST
-         /* Legacy host-order states (see state_legacy_hostorder) already
-          * hold big-endian bytes; swapping them would corrupt every
-          * multi-byte field. */
-         if ((tmp->s & RLSB) && !state_legacy_hostorder)
-            sf_flip(tmp->v, tmp->s);
+         sf_from_state(tmp);
 #endif
       }
       else
@@ -662,6 +681,7 @@ int FCEUSS_Load_Mem(const void *buf, size_t size)
     * must be skipped. The header[3] != 0xFF form is the ancient
     * FCEU-desktop encoding and is always legacy. */
    state_legacy_hostorder = !(header[3] == 0xFF && stateversion >= 9900);
+   state_before_9901      = stateversion < 9901;
 #endif
 
    /* totalsize on disk is unsigned 32-bit. The previous code stored it

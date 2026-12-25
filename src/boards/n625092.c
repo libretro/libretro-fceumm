@@ -28,7 +28,7 @@ static uint8_t submapper;
 static uint8_t pad;
 
 static SFORMAT StateRegs[] ={
-	{ reg, 4 | FCEUSTATE_RLSB, "REGS" },
+	{ reg, 4 | FCEUSTATE_RLSB_ARRAY(2) | FCEUSTATE_WAS_WHOLE, "REGS" },
 	{&pad, 1, "DIPS" },
 	{ 0 }
 };

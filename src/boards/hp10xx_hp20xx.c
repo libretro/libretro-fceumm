@@ -29,7 +29,7 @@
  */
 
 static uint8_t unromchr, lock;
-static uint32_t dipswitch;
+static uint8_t dipswitch;
 
 static void BMCHPxxCW(uint32_t A, uint8_t V) {
 	if (EXPREGS[0] & 4) {		/* custom banking */

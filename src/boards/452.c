@@ -138,6 +138,6 @@ void Mapper452_Init(CartInfo *info) {
 	WRAM =(uint8_t*) FCEU_gmalloc(WRAMSIZE);
 	SetupCartPRGMapping(0x10, WRAM, WRAMSIZE, 1);
 	AddExState(WRAM, WRAMSIZE, 0, "WRAM");
-	AddExState(&latch, 4, 0, "LATC");
+	AddExState(latch, 4 | FCEUSTATE_RLSB_ARRAY(2) | FCEUSTATE_WAS_RAW, 0, "LATC");
 	AddExState(&latchE, 2, 1, "LATE");
 }

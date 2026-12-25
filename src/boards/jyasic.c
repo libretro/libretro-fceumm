@@ -61,7 +61,7 @@ static SFORMAT JYASIC_stateRegs[] = {
 	{ mode ,         4,                  "TKCO" },
 	{ prg,           4,                  "PRGB" },
 	{ latch,         2,                  "CLTC" },
-	{ chr,           8*2,                "CHRB" },
+	{ chr,           8*2 | FCEUSTATE_RLSB_ARRAY(2) | FCEUSTATE_WAS_RAW, "CHRB" },
 	{ &nt[0],        2 | FCEUSTATE_RLSB, "NMS0" },
 	{ &nt[1],        2 | FCEUSTATE_RLSB, "NMS1" },
 	{ &nt[2],        2 | FCEUSTATE_RLSB, "NMS2" },

@@ -196,15 +196,27 @@ static void VRC7IRQHook(int a) {
 	}
 }
 
+/* The slots as a build with 32-bit pointers saved them before version
+ * 9901: words 0 to 16 as they are now, a pointer, then what are now words
+ * 20 to 32. Read, but never written. */
+#define OLD_SLOT_WORDS 31
+#define NO_OLD_SLOTS   0xFFFFFFFFu	/* no slot begins with this */
+static uint32_t oldSlots[12][OLD_SLOT_WORDS];
+
 static void StateRestore(int version) {
 	Sync();
 
-	/* Must run unconditionally: the SLOT savestate chunk restores raw
-	 * OPLL_SLOT contents including the sintbl wavetable pointer, which
-	 * is only valid for the process that saved the state. forceRefresh
-	 * re-derives sintbl and the other rate/patch-dependent fields.
-	 * Previously guarded out on GEKKO together with the (also since-
-	 * unguarded) sound-state registration. */
+	if (oldSlots[0][0] != NO_OLD_SLOTS) {
+		int i;
+		for (i = 0; i < 12; i++) {
+			uint32_t *slot = (uint32_t *)&VRC7Sound->slot[i];
+			memcpy(slot, oldSlots[i], 17 * 4);
+			memcpy(slot + 20, oldSlots[i] + 18, 13 * 4);
+		}
+		oldSlots[0][0] = NO_OLD_SLOTS;
+	}
+
+	/* Bounds what was loaded, and works out what follows from it. */
 	OPLL_forceRefresh(VRC7Sound);
 }
 
@@ -224,39 +236,31 @@ void Mapper85_Init(CartInfo *info) {
 	VRC7_ESI();
 	AddExState(&StateRegs, ~0, 0, 0);
 
-/* These were excluded on Wii/GC (GEKKO) after 2018 reports of states
- * failing to load on big-endian hosts. The failures traced back to
- * since-fixed state-layer bugs (FlipByteOrder's over-iteration no-op,
- * ReadStateChunk's unchecked skip-seek), not to these entries.
- * Register them everywhere so big-endian builds save and restore the
- * full OPLL state; StateRestore's OPLL_forceRefresh re-derives the
- * slot table pointers and rate-dependent fields after load. The
- * chunks are raw native-order dumps (type=0), which is correct for
- * same-machine save/load on either endianness; the SLOT chunk cannot
- * be made cross-endian portable regardless, as OPLL_SLOT embeds a
- * wavetable pointer and its size differs across 32/64-bit ABIs (a
- * size mismatch CheckS already skips gracefully on load). */
-	/* Sound states */
-	AddExState(&VRC7Sound->adr, sizeof(VRC7Sound->adr), 0, "ADDR");
-	AddExState(&VRC7Sound->out, sizeof(VRC7Sound->out), 0, "OUT0");
-	AddExState(&VRC7Sound->realstep, sizeof(VRC7Sound->realstep), 0, "RTIM");
-	AddExState(&VRC7Sound->oplltime, sizeof(VRC7Sound->oplltime), 0, "TIME");
-	AddExState(&VRC7Sound->opllstep, sizeof(VRC7Sound->opllstep), 0, "STEP");
-	AddExState(&VRC7Sound->prev, sizeof(VRC7Sound->prev), 0, "PREV");
-	AddExState(&VRC7Sound->next, sizeof(VRC7Sound->next), 0, "NEXT");
-	AddExState(&VRC7Sound->LowFreq, sizeof(VRC7Sound->LowFreq), 0, "LFQ0");
-	AddExState(&VRC7Sound->HiFreq, sizeof(VRC7Sound->HiFreq), 0, "HFQ0");
-	AddExState(&VRC7Sound->InstVol, sizeof(VRC7Sound->InstVol), 0, "VOLI");
-	AddExState(&VRC7Sound->CustInst, sizeof(VRC7Sound->CustInst), 0, "CUSI");
-	AddExState(&VRC7Sound->slot_on_flag, sizeof(VRC7Sound->slot_on_flag), 0, "FLAG");
-	AddExState(&VRC7Sound->pm_phase, sizeof(VRC7Sound->pm_phase), 0, "PMPH");
-	AddExState(&VRC7Sound->lfo_pm, sizeof(VRC7Sound->lfo_pm), 0, "PLFO");
-	AddExState(&VRC7Sound->am_phase, sizeof(VRC7Sound->am_phase), 0, "AMPH");
-	AddExState(&VRC7Sound->lfo_am, sizeof(VRC7Sound->lfo_am), 0, "ALFO");
-	AddExState(&VRC7Sound->patch_number, sizeof(VRC7Sound->patch_number), 0, "PNUM");
-	AddExState(&VRC7Sound->key_status, sizeof(VRC7Sound->key_status), 0, "KET");
-	AddExState(&VRC7Sound->mask, sizeof(VRC7Sound->mask), 0, "MASK");
-	AddExState((uint8_t *)VRC7Sound->slot, sizeof(VRC7Sound->slot), 0, "SLOT");
+	/* Sound states: all 32-bit words but for the registers. */
+#define WORDS (FCEUSTATE_RLSB_ARRAY(4) | FCEUSTATE_WAS_RAW)
+	AddExState(&VRC7Sound->adr, sizeof(VRC7Sound->adr) | WORDS, 0, "ADDR");
+	AddExState(&VRC7Sound->out, sizeof(VRC7Sound->out) | WORDS, 0, "OUT0");
+	AddExState(&VRC7Sound->realstep, sizeof(VRC7Sound->realstep) | WORDS, 0, "RTIM");
+	AddExState(&VRC7Sound->oplltime, sizeof(VRC7Sound->oplltime) | WORDS, 0, "TIME");
+	AddExState(&VRC7Sound->opllstep, sizeof(VRC7Sound->opllstep) | WORDS, 0, "STEP");
+	AddExState(&VRC7Sound->prev, sizeof(VRC7Sound->prev) | WORDS, 0, "PREV");
+	AddExState(&VRC7Sound->next, sizeof(VRC7Sound->next) | WORDS, 0, "NEXT");
+	AddExState(VRC7Sound->LowFreq, sizeof(VRC7Sound->LowFreq), 0, "LFQ0");
+	AddExState(VRC7Sound->HiFreq, sizeof(VRC7Sound->HiFreq), 0, "HFQ0");
+	AddExState(VRC7Sound->InstVol, sizeof(VRC7Sound->InstVol), 0, "VOLI");
+	AddExState(VRC7Sound->CustInst, sizeof(VRC7Sound->CustInst), 0, "CUSI");
+	AddExState(VRC7Sound->slot_on_flag, sizeof(VRC7Sound->slot_on_flag) | WORDS, 0, "FLAG");
+	AddExState(&VRC7Sound->pm_phase, sizeof(VRC7Sound->pm_phase) | WORDS, 0, "PMPH");
+	AddExState(&VRC7Sound->lfo_pm, sizeof(VRC7Sound->lfo_pm) | WORDS, 0, "PLFO");
+	AddExState(&VRC7Sound->am_phase, sizeof(VRC7Sound->am_phase) | WORDS, 0, "AMPH");
+	AddExState(&VRC7Sound->lfo_am, sizeof(VRC7Sound->lfo_am) | WORDS, 0, "ALFO");
+	AddExState(VRC7Sound->patch_number, sizeof(VRC7Sound->patch_number) | WORDS, 0, "PNUM");
+	AddExState(VRC7Sound->key_status, sizeof(VRC7Sound->key_status) | WORDS, 0, "KET");
+	AddExState(&VRC7Sound->mask, sizeof(VRC7Sound->mask) | WORDS, 0, "MASK");
+	AddExState(VRC7Sound->slot, sizeof(VRC7Sound->slot) | WORDS, 0, "SLOT");
+	oldSlots[0][0] = NO_OLD_SLOTS;
+	AddExState(oldSlots, sizeof(oldSlots) | WORDS | FCEUSTATE_LOADONLY, 0, "SLOT");
+#undef WORDS
 }
 
 void NSFVRC7_Init(void) {

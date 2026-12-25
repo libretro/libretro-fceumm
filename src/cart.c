@@ -290,18 +290,17 @@ void FASTAPASS(2) setchr8r(int r, uint32_t V) {
 	int x;
 
 	if (!CHRptr[r]) return;
+	if (CHRsize[r] < 1024) return;	/* mask underflow guard */
 	FCEUPPU_LineUpdate();
 	if (CHRsize[r] < 8192) {
-		/* Undersized chip: clamp V to 0 to avoid OOB indexing. The 2KB
-		 * NTARAM-as-CHR pattern in mapper 218 currently relies on this
-		 * (always called with V=0); treat anything else as a logic
-		 * error and clamp. */
-		V = 0;
+		/* A chip smaller than the pattern tables repeats in them. */
+		for (x = 7; x >= 0; x--)
+			VPageR[x] = &CHRptr[r][(x % (CHRsize[r] >> 10)) << 10] - (x << 10);
 	} else {
 		V &= CHRmask8[r];
+		for (x = 7; x >= 0; x--)
+			VPageR[x] = &CHRptr[r][V << 13];
 	}
-	for (x = 7; x >= 0; x--)
-		VPageR[x] = &CHRptr[r][V << 13];
 	if (CHRram[r])
 		PPUCHRRAM |= (255);
 	else

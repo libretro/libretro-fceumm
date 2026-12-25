@@ -173,11 +173,10 @@ static uint32_t rate = 3354932;
 /* Constant (rate/clk-independent) tables that used to be generated at init
  * with pow/log/sin/log10. They are now baked as deterministic const arrays
  * in emu2413_tables.h, so this TU pulls in no libm and produces byte-identical
- * tables on every platform. Provides: fullsintable, halfsintable, pmtable,
+ * tables on every platform. Provides: sintable, pmtable,
  * amtable, DB2LIN_TABLE, AR_ADJUST_TABLE. */
 #include "emu2413_tables.h"
 
-static const uint16_t *waveform[2] = { fullsintable, halfsintable };
 
 /* Phase delta for LFO */
 static uint32_t pm_dphase;
@@ -204,7 +203,7 @@ static uint32_t dphaseTable[512][8][16];
                   Create tables
 
 ****************************************************/
-/* AR_ADJUST_TABLE, DB2LIN_TABLE, fullsintable/halfsintable, pmtable and
+/* AR_ADJUST_TABLE, DB2LIN_TABLE, sintable, pmtable and
  * amtable are now baked constants (emu2413_tables.h); the pow/log/sin/log10
  * generators that built them - makeAdjustTable, makeDB2LinTable, lin2db,
  * makeSinTable, makePmTable, makeAmTable and the Min() helper - have been
@@ -356,7 +355,7 @@ INLINE static uint32_t calc_eg_dphase(OPLL_SLOT * slot) {
 	 ((S)->tll = tllTable[((S)->fnum) >> 5][(S)->block][(S)->patch.TL][(S)->patch.KL]) : \
 	 ((S)->tll = tllTable[((S)->fnum) >> 5][(S)->block][(S)->volume][(S)->patch.KL]))
 #define UPDATE_RKS(S) (S)->rks = rksTable[((S)->fnum) >> 8][(S)->block][(S)->patch.KR]
-#define UPDATE_WF(S)  (S)->sintbl = waveform[(S)->patch.WF]
+#define UPDATE_WF(S)  (S)->wave = (S)->patch.WF ? PG_WIDTH : 0
 #define UPDATE_EG(S)  (S)->eg_dphase = calc_eg_dphase(S)
 #define UPDATE_ALL(S) \
 	UPDATE_PG(S); \
@@ -445,7 +444,7 @@ INLINE static void update_key_status(OPLL * opll) {
 
 static void OPLL_SLOT_reset(OPLL_SLOT * slot, int type) {
 	slot->type = type;
-	slot->sintbl = waveform[0];
+	slot->wave = 0;
 	slot->phase = 0;
 	slot->dphase = 0;
 	slot->output[0] = 0;
@@ -547,18 +546,47 @@ void OPLL_reset(OPLL * opll) {
 	for (i = 0; i < 0x40; i++)
 		OPLL_writeReg(opll, i, 0);
 
-	opll->realstep = (uint32_t)((1 << 31) / rate);
-	opll->opllstep = (uint32_t)((1 << 31) / (clk / 72));
+	opll->realstep = (uint32_t)(((uint32_t)1 << 31) / rate);
+	opll->opllstep = (uint32_t)(((uint32_t)1 << 31) / (clk / 72));
 	opll->oplltime = 0;
 }
 
-/* Force Refresh (When external program changes some parameters). */
+/* Bring a value from a state into -limit..limit. */
+static int32_t bound(int32_t v, int32_t limit) {
+	return v > limit ? limit : v < -limit ? -limit : v;
+}
+
+/* Force Refresh (When external program changes some parameters). They can
+ * be anything, so what indexes a table is cut to its range first. */
 void OPLL_forceRefresh(OPLL * opll) {
 	int32_t i;
 
 	if (opll == NULL)
 		return;
 
+	for (i = 0; i < 6; i++)
+		opll->patch_number[i] &= 15;
+	for (i = 0; i < 12; i++) {
+		OPLL_SLOT *slot = &opll->slot[i];
+		OPLL_PATCH *patch = &slot->patch;
+		patch->TL &= 63;
+		patch->FB &= 7;
+		patch->ML &= 15;
+		patch->AR &= 15;
+		patch->DR &= 15;
+		patch->SL &= 15;
+		patch->RR &= 15;
+		patch->KR &= 1;
+		patch->KL &= 3;
+		slot->fnum &= 511;
+		slot->block &= 7;
+		slot->volume &= 63;
+		slot->feedback = bound(slot->feedback, 1 << DB2LIN_AMP_BITS);
+		slot->output[0] = bound(slot->output[0], 1 << DB2LIN_AMP_BITS);
+		slot->output[1] = bound(slot->output[1], 1 << DB2LIN_AMP_BITS);
+		if (slot->eg_mode == ATTACK)
+			slot->eg_phase &= EG_DP_WIDTH - 1;
+	}
 	for (i = 0; i < 12; i++) {
 		UPDATE_PG(&opll->slot[i]);
 		UPDATE_RKS(&opll->slot[i]);
@@ -718,7 +746,7 @@ INLINE static int32_t calc_slot_car(OPLL_SLOT * slot, int32_t fm) {
 	if (slot->egout >= (DB_MUTE - 1)) {
 		slot->output[0] = 0;
 	} else {
-		slot->output[0] = DB2LIN_TABLE[slot->sintbl[(slot->pgout + wave2_8pi(fm)) & (PG_WIDTH - 1)] + slot->egout];
+		slot->output[0] = DB2LIN_TABLE[sintable[slot->wave + ((slot->pgout + wave2_8pi(fm)) & (PG_WIDTH - 1))] + slot->egout];
 	}
 
 	return (slot->output[1] + slot->output[0]) >> 1;
@@ -734,9 +762,9 @@ INLINE static int32_t calc_slot_mod(OPLL_SLOT * slot) {
 		slot->output[0] = 0;
 	} else if (slot->patch.FB != 0) {
 		fm = wave2_4pi(slot->feedback) >> (7 - slot->patch.FB);
-		slot->output[0] = DB2LIN_TABLE[slot->sintbl[(slot->pgout + fm) & (PG_WIDTH - 1)] + slot->egout];
+		slot->output[0] = DB2LIN_TABLE[sintable[slot->wave + ((slot->pgout + fm) & (PG_WIDTH - 1))] + slot->egout];
 	} else {
-		slot->output[0] = DB2LIN_TABLE[slot->sintbl[slot->pgout] + slot->egout];
+		slot->output[0] = DB2LIN_TABLE[sintable[slot->wave + slot->pgout] + slot->egout];
 	}
 
 	slot->feedback = (slot->output[1] + slot->output[0]) >> 1;

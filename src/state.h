@@ -64,7 +64,14 @@ void AddExState(void *v, uint32_t s, int type, char *desc);
 /* SFORMAT 's' field encoding:
  *   bit 31     (0x80000000): FCEUSTATE_RLSB - byte-swap on save/load when
  *                            the host endianness differs from on-disk LE.
- *   bits 24-30 (0x7F000000): FCEUSTATE_STRIDE - element size in bytes
+ *   bit 30     (0x40000000): FCEUSTATE_LOADONLY - read from states that
+ *                            have the chunk, never written.
+ *   bits 28-29 (0x30000000): how a big-endian host stored the entry in
+ *                            states before version 9901, where that is
+ *                            not little-endian per element:
+ *                            FCEUSTATE_WAS_RAW, its own byte order, or
+ *                            FCEUSTATE_WAS_WHOLE, the entry end to end.
+ *   bits 24-27 (0x0F000000): FCEUSTATE_STRIDE - element size in bytes
  *                            for multi-element arrays, encoded directly
  *                            (1, 2, 4, 8 ...). 0 means "legacy" - take
  *                            the whole buffer as one element of size
@@ -82,7 +89,10 @@ void AddExState(void *v, uint32_t s, int type, char *desc);
  * single primitives use the bare FCEUSTATE_RLSB as before.
  */
 #define FCEUSTATE_RLSB           0x80000000u
-#define FCEUSTATE_STRIDE_MASK    0x7F000000u
+#define FCEUSTATE_LOADONLY       0x40000000u
+#define FCEUSTATE_WAS_WHOLE      0x20000000u
+#define FCEUSTATE_WAS_RAW        0x10000000u
+#define FCEUSTATE_STRIDE_MASK    0x0F000000u
 #define FCEUSTATE_STRIDE_SHIFT   24
 #define FCEUSTATE_SIZE_MASK      0x00FFFFFFu
 /* Compose the stride bits for an N-byte element. */

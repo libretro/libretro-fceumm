@@ -2369,7 +2369,7 @@ void COOLGIRL_Init(CartInfo *info) {
 	ExState(mapper67_irq_latch, "67IL");
 	ExStateLE(mapper67_irq_counter, "67IC");
 	ExState(flash_state, "FLST");
-	ExState(flash_buffer_a, "FLBA");
+	AddExState(flash_buffer_a, sizeof(flash_buffer_a) | FCEUSTATE_RLSB_ARRAY(2) | FCEUSTATE_WAS_RAW, 0, "FLBA");
 	ExState(flash_buffer_v, "FLBV");
 	ExState(cfi_mode, "CFIM");
 

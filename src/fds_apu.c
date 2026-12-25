@@ -111,7 +111,7 @@ void FDSSoundStateAdd(void) {
 	AddExState(&fdso.EnvUnits[EMOD].counter, 4, 1, "CNT1");
 
 	AddExState(fdso.cwave, 64, 0, "WAVE");
-	AddExState(fdso.mwave, 32 * 4, 1, "MWAV");
+	AddExState(fdso.mwave, (32 * 4) | FCEUSTATE_RLSB_ARRAY(4) | FCEUSTATE_WAS_WHOLE, 0, "MWAV");
 
 	AddExState(&fdso.cwave_freq,    2, 1, "WFRQ");
 	AddExState(&fdso.cwave_pos,     4, 1, "WPOS");

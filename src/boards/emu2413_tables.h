@@ -1,7 +1,8 @@
 /* Auto-generated from the original emu2413 FP table code. Do not edit by hand. */
 /* These tables depend only on compile-time constants (not clk/rate). */
 
-static const uint16_t fullsintable[PG_WIDTH] = {
+/* The full sine, then the half sine. */
+static const uint16_t sintable[2 * PG_WIDTH] = {
 	255,203,171,152,139,129,120,113,107,102,97,92,
 	88,85,81,78,75,72,70,67,65,63,61,59,
 	57,55,53,52,50,48,47,45,44,43,41,40,
@@ -45,9 +46,6 @@ static const uint16_t fullsintable[PG_WIDTH] = {
 	557,559,560,562,564,565,567,569,571,573,575,577,
 	579,582,584,587,590,593,597,600,604,609,614,619,
 	625,632,641,651,664,683,715,767,
-};
-
-static const uint16_t halfsintable[PG_WIDTH] = {
 	255,203,171,152,139,129,120,113,107,102,97,92,
 	88,85,81,78,75,72,70,67,65,63,61,59,
 	57,55,53,52,50,48,47,45,44,43,41,40,

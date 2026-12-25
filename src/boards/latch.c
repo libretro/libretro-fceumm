@@ -93,6 +93,6 @@ void Latch_Init(CartInfo *info, void (*proc)(void), readfunc func,
 		}
 		AddExState(WRAM, WRAMSIZE, 0, "WRAM");
 	}
-	AddExState(&latch.addr, 2, 0, "ADDR");
+	AddExState(&latch.addr, 2 | FCEUSTATE_RLSB | FCEUSTATE_WAS_RAW, 0, "ADDR");
 	AddExState(&latch.data, 1, 0, "DATA");
 }
