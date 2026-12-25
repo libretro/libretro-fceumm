@@ -78,8 +78,11 @@ static UNIF_HEADER unhead;
 static UNIF_HEADER uchead;
 
 
-static uint8_t *malloced[32];
-static uint32_t mallocedsizes[32];
+/* Where the chips are in the file, PRG and then CHR. */
+static struct {
+	uint32_t offset;
+	uint32_t size;
+} chips[32];
 /* used to preserve the rom order as found in the rom file
  * at least one mapper has bank 4 at the beginning for e.g. */
 static uint32_t prg_idx[16];
@@ -111,17 +114,11 @@ static uint32_t FixRomSize(uint32_t size, uint32_t minimum) {
 }
 
 static void FreeUNIF(void) {
-	int x;
 	if (UNIFchrrama) {
 		free(UNIFchrrama); UNIFchrrama = 0;
 	}
 	if (boardname) {
 		free(boardname); boardname = 0;
-	}
-	for (x = 0; x < 32; x++) {
-		if (malloced[x]) {
-			free(malloced[x]); malloced[x] = 0;
-		}
 	}
 	if (ROM) {
 		free(ROM); ROM = 0;
@@ -133,8 +130,7 @@ static void FreeUNIF(void) {
 
 static void ResetUNIF(void) {
 	int x;
-	for (x = 0; x < 32; x++)
-		malloced[x] = 0;
+	memset(chips, 0, sizeof(chips));
 	for (x = 0; x < 16; x++)
 		prg_idx[x] = chr_idx[x] = 0;
 	vramo = 0;
@@ -323,40 +319,34 @@ static int EnableBattery(FCEUFILE *fp) {
 	return(1);
 }
 
-static int LoadPRG(FCEUFILE *fp) {
-	int z, again;
-	uint32_t t;
-	z = uchead.ID[3] - '0';
+/* Notes where a chip is. The same chip again replaces it. */
+static int FindChip(FCEUFILE *fp, int first, uint32_t *idx, uint32_t *count, uint64_t *total) {
+	int z = uchead.ID[3] - '0';
 
 	if (z < 0 || z > 15)
 		return(0);
-	/* uchead.info is uint32_t from the file; reject sizes that would either
-	 * overflow when added below, or that are obviously bogus. The largest
-	 * legitimate single PRG chunk is in the low MiB. Cap at 64 MiB which
-	 * is well above reality but still safe. */
+	/* The largest legitimate chunk is in the low MiB. */
 	if (uchead.info == 0 || uchead.info > (64u << 20))
 		return(0);
-	FCEU_printf(" PRG ROM %d size: %d\n", z, (int)uchead.info);
-	/* The same chip again replaces it. */
-	again = malloced[z] != NULL;
-	if (again) {
-		UNIF_PRGROMSize -= mallocedsizes[z];
-		free(malloced[z]);
-	}
-	t = uchead.info;
-	if (!(malloced[z] = (uint8_t*)FCEU_malloc(t)))
-		return(0);
-	mallocedsizes[z] = t;
-	if (FCEU_fread(malloced[z], 1, uchead.info, fp) != uchead.info) {
+	FCEU_printf(" %s ROM %d size: %d\n", first ? "CHR" : "PRG", z, (int)uchead.info);
+
+	if (chips[first + z].size)
+		*total -= chips[first + z].size;
+	else
+		idx[(*count)++] = z;
+	*total += uchead.info;
+	chips[first + z].size = uchead.info;
+	chips[first + z].offset = (uint32_t)FCEU_ftell(fp);
+
+	if (FCEU_fseek(fp, uchead.info, SEEK_CUR)) {
 		FCEU_printf("Read Error!\n");
 		return(0);
 	}
-
-	UNIF_PRGROMSize += t;
-	if (!again)
-		prg_idx[prg_chip_count++] = z;
-
 	return(1);
+}
+
+static int LoadPRG(FCEUFILE *fp) {
+	return FindChip(fp, 0, prg_idx, &prg_chip_count, &UNIF_PRGROMSize);
 }
 
 static int SetBoardName(FCEUFILE *fp) {
@@ -403,33 +393,21 @@ static int SetBoardName(FCEUFILE *fp) {
 }
 
 static int LoadCHR(FCEUFILE *fp) {
-	int z, again;
-	uint32_t t;
-	z = uchead.ID[3] - '0';
-	if (z < 0 || z > 15)
-		return(0);
-	if (uchead.info == 0 || uchead.info > (64u << 20))
-		return(0);
-	FCEU_printf(" CHR ROM %d size: %d\n", z, (int)uchead.info);
-	again = malloced[16 + z] != NULL;
-	if (again) {
-		UNIF_CHRROMSize -= mallocedsizes[16 + z];
-		free(malloced[16 + z]);
-	}
-	t = uchead.info;
-	if (!(malloced[16 + z] = (uint8_t*)FCEU_malloc(t)))
-		return(0);
-	mallocedsizes[16 + z] = t;
-	if (FCEU_fread(malloced[16 + z], 1, uchead.info, fp) != uchead.info) {
-		FCEU_printf("Read Error!\n");
-		return(0);
-	}
+	return FindChip(fp, 16, chr_idx, &chr_chip_count, &UNIF_CHRROMSize);
+}
 
-	UNIF_CHRROMSize += t;
-	if (!again)
-		chr_idx[chr_chip_count++] = z;
+/* Reads the chips one after another. */
+static uint32_t ReadChips(FCEUFILE *fp, uint8_t *rom, int first, const uint32_t *idx, uint32_t count) {
+	uint32_t x, size = 0;
 
-	return(1);
+	for (x = 0; x < count; x++) {
+		uint32_t len = chips[first + idx[x]].size;
+		if (FCEU_fseek(fp, chips[first + idx[x]].offset, SEEK_SET)
+				|| FCEU_fread(rom + size, 1, len, fp) != len)
+			return(0);
+		size += len;
+	}
+	return(size);
 }
 
 #define NO_BUSC 1
@@ -827,8 +805,7 @@ static void UNIFGI(int h) {
 int UNIFLoad(const char *name, FCEUFILE *fp) {
 	struct md5_context md5;
 	uint64_t prg_size_bytes = 0, chr_size_bytes = 0;
-	uint32_t prg_chip;
-	int x = 0;
+	uint32_t prg_chip, chr_chip = 0;
 
 	FCEU_fseek(fp, 0, SEEK_SET);
 	/* unhead is a file-scope static; if FCEU_fread reads fewer than 4 bytes
@@ -866,8 +843,10 @@ int UNIFLoad(const char *name, FCEUFILE *fp) {
 
 	prg_chip = FixRomSize(UNIF_PRGROMSize, 1);
 	UNIF_PRGROMSize = FixRomSize(UNIF_PRGROMSize, 0x4000);
-	if (UNIF_CHRROMSize)
+	if (UNIF_CHRROMSize) {
+		chr_chip = FixRomSize(UNIF_CHRROMSize, 1);
 		UNIF_CHRROMSize = FixRomSize(UNIF_CHRROMSize, 8192);
+	}
 
 	/* Note: Use rounded size for memory allocations and board mapping */
 
@@ -882,32 +861,22 @@ int UNIFLoad(const char *name, FCEUFILE *fp) {
 		}
 	}
 
-	/* What the chips leave open reads as open bus. */
-	memset(ROM, 0xFF, UNIF_PRGROMSize);
-	if (UNIF_CHRROMSize)
-		memset(VROM, 0xFF, UNIF_CHRROMSize);
-
-	/* combine multiple prg/chr blocks into single blocks and free memory used. */
-
-	for (x = 0; x < 16; x++) {
-		int p = prg_idx[x];
-		int c = 16 + chr_idx[x];
-		if (malloced[p]) {
-			memcpy(ROM + prg_size_bytes, malloced[p], mallocedsizes[p]);
-			prg_size_bytes += mallocedsizes[p];
-			free(malloced[p]);
-			malloced[p] = 0;
-		}
-
-		if (malloced[c]) {
-			memcpy(VROM + chr_size_bytes, malloced[c], mallocedsizes[c]);
-			chr_size_bytes += mallocedsizes[c];
-			free(malloced[c]);
-			malloced[c] = 0;
-		}
+	prg_size_bytes = ReadChips(fp, ROM, 0, prg_idx, prg_chip_count);
+	if (VROM)
+		chr_size_bytes = ReadChips(fp, VROM, 16, chr_idx, chr_chip_count);
+	if (!prg_size_bytes != !prg_chip_count || !chr_size_bytes != !chr_chip_count) {
+		FCEU_printf("Read Error!\n");
+		Cleanup();
+		return 0;
 	}
 
+	/* What the chips leave open reads as open bus. */
+	memset(ROM + prg_size_bytes, 0xFF, UNIF_PRGROMSize - prg_size_bytes);
 	RepeatChip(ROM, prg_chip, UNIF_PRGROMSize);
+	if (VROM) {
+		memset(VROM + chr_size_bytes, 0xFF, UNIF_CHRROMSize - chr_size_bytes);
+		RepeatChip(VROM, chr_chip, UNIF_CHRROMSize);
+	}
 
 	/* Note: Use raw size in bytes for checksums */
 

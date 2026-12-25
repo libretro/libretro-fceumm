@@ -1,16 +1,22 @@
 #ifndef _FCEU_FILE_H
 #define _FCEU_FILE_H
 
+#include <streams/file_stream.h>
+
+#include "fceu-types.h"
+
+/* A file as it is read, or one the frontend has in memory, which is only
+ * borrowed. */
 typedef struct {
-   uint8_t *data_int;
+   RFILE *stream;
    const uint8_t *data;
    uint32_t size;
    uint32_t location;
-} MEMWRAP;
-
-typedef struct {
-   MEMWRAP *fp;
 } FCEUFILE;
+
+/* Room for 'chip' bytes, of which 'size' come from the file, or as many as
+ * it has. The rest reads as open bus. */
+uint8_t *FCEU_ReadChip(FCEUFILE *fp, uint32_t size, uint32_t chip, uint32_t *got);
 
 FCEUFILE *FCEU_fopen(const char *path, const uint8_t *buffer, size_t bufsize);
 int FCEU_fclose(FCEUFILE*);

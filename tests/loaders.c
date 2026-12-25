@@ -2,6 +2,8 @@
  *  - malformed files are refused or run, but never crash;
  *  - a file that is refused leaves nothing for the next one;
  *  - a ROM smaller than a bank repeats in it;
+ *  - a file the frontend has in memory plays as the one on disk does;
+ *  - a file's name tells its region, and the folder's does not;
  *  - a game does not start with the last one's save;
  *  - an NSF plays the same under run-ahead and when it is loaded again,
  *    with each of the sound chips.
@@ -85,11 +87,15 @@ static void unif_start(void)
    file_size = 32;
 }
 
-/* An endless loop at $F800 that copies $7000 to $20 and counts in $21. */
+/* An endless loop at $F800 that copies $7000 to $20, counts in $21 and
+ * copies the first byte of the second pattern table to $22. */
 static void small_program(unsigned char *bank, size_t size)
 {
    static const unsigned char code[] = {
-      0xAD, 0x00, 0x70, 0x85, 0x20, 0xE6, 0x21, 0x4C, 0x00, 0xF8
+      0xAD, 0x00, 0x70, 0x85, 0x20, 0xE6, 0x21,
+      0xA9, 0x10, 0x8D, 0x06, 0x20, 0xA9, 0x00, 0x8D, 0x06, 0x20,
+      0xAD, 0x07, 0x20, 0xAD, 0x07, 0x20, 0x85, 0x22,
+      0x4C, 0x00, 0xF8
    };
    memset(bank, 0xEA, size);
    memcpy(bank + size - 0x800, code, sizeof(code));
@@ -122,7 +128,14 @@ static void test_unif(void)
    for (i = 0; i < 4; i++)
       run_frame();
    check(ram(0x21) != 0, "UNIF: a 2 KiB chip repeats");
+   check(ram(0x22) == bank[0], "UNIF: and one of 1 KiB of CHR");
    c.unload_game();
+
+   unif_start();
+   chunk("MAPR", "NES-NROM-128", 13);
+   chunk("PRG0", bank, sizeof(bank));
+   file_size -= 0x100;
+   check(!try_file(), "UNIF: a chip that is cut off");
 }
 
 static void test_ines(void)
@@ -169,6 +182,93 @@ static void test_ines(void)
    }
    else
       check(0, "iNES: a 2 KiB ROM repeats");
+}
+
+/* The same frames from the disk and from memory. */
+static void test_memory(const char *what)
+{
+   struct retro_game_info gi;
+   unsigned long frames[2];
+   int from, i;
+
+   memset(&gi, 0, sizeof(gi));
+   frames[0] = frames[1] = 0;
+   for (from = 0; from < 2; from++)
+   {
+      if (from)
+      {
+         gi.path = "not there.nes";
+         gi.data = file;
+         gi.size = file_size;
+      }
+      if (from ? !c.load_game(&gi) : !load_file())
+         break;
+      for (i = 0; i < 10; i++)
+      {
+         run_frame();
+         frames[from] = (frames[from] * 31 + frame_hash) & 0xFFFFFFFFUL;
+      }
+      c.unload_game();
+   }
+   check(from == 2 && frames[0] == frames[1], what);
+}
+
+static void test_names(void *lib)
+{
+   static const struct
+   {
+      const char *path;
+      unsigned region;
+   } names[] = {
+      { "roms (USA)/a game (Europe).nes",    RETRO_REGION_PAL },
+      { "roms (Europe)/a game (USA).nes",    RETRO_REGION_NTSC },
+      { "roms (E)/games.zip#a game (U).nes", RETRO_REGION_NTSC }
+   };
+   struct retro_game_info gi;
+   unsigned (*get_region)(void);
+   unsigned i;
+
+   if (!load_sym(lib, "retro_get_region", &get_region))
+      return;
+   for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+   {
+      int ok;
+      memset(&gi, 0, sizeof(gi));
+      gi.path = names[i].path;
+      gi.data = file;
+      gi.size = file_size;
+      ok      = c.load_game(&gi);
+      if (ok)
+      {
+         ok = get_region() == names[i].region;
+         c.unload_game();
+      }
+      check(ok, names[i].path);
+   }
+}
+
+static void test_files(void *lib)
+{
+   static unsigned char bank[0x4000];
+   unsigned i;
+
+   small_program(bank, sizeof(bank));
+   memset(file, 0, 16);
+   memcpy(file, "NES\x1A\x01\x01", 6);
+   file_size = 16;
+   put(bank, sizeof(bank));
+   for (i = 0; i < 0x2000; i++)
+      file[file_size++] = (unsigned char)(i * 7 + (i >> 5));
+   test_memory("iNES: from memory as from the disk");
+   test_names(lib);
+
+   unif_start();
+   chunk("MAPR", "NES-NROM-256", 13);
+   chunk("CHR1", file + 0x1000, 0x1000);
+   chunk("PRG1", bank, sizeof(bank));
+   chunk("CHR0", file + 0x2000, 0x1000);
+   chunk("PRG0", bank, sizeof(bank));
+   test_memory("UNIF: from memory as from the disk");
 }
 
 static void test_saves(void *lib)
@@ -330,6 +430,7 @@ int main(int argc, char **argv)
       {
          test_unif();
          test_ines();
+         test_files(lib);
          test_saves(lib);
       }
       test_nsf(0, "no chip");

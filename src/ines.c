@@ -25,6 +25,7 @@
 #include <math.h>
 
 #include <compat/strl.h>
+#include <file/file_path.h>
 #include "fceu-types.h"
 #include "x6502.h"
 #include "fceu.h"
@@ -324,6 +325,7 @@ static void CheckHInfo(void)
          if (moo[x].mapper >= 0) {
             if (moo[x].extra >= 0 && moo[x].extra == 0x800 && VROM_size) {
                VROM_size = 0;
+               iNESCart.CHRRomSize = 0;
                free(VROM);
                VROM = NULL;
                tofix |= 8;
@@ -1208,6 +1210,7 @@ static int iNES_LoadFile(const char *name, FCEUFILE *fp)
    uint32_t rom_size_pow2    = 0;
    uint32_t vrom_size_pow2   = 0;
    uint32_t rom_chip         = 0;
+   uint32_t got              = 0;
 
    if (FCEU_fread(&head, 1, 16, fp) != 16)
       return 0;
@@ -1282,11 +1285,9 @@ static int iNES_LoadFile(const char *name, FCEUFILE *fp)
    rom_chip      = uppow2(iNESCart.PRGRomSize);
    rom_size_pow2 = rom_chip < 0x4000 ? 0x4000 : rom_chip;
 
-   if ((ROM = (uint8_t*)FCEU_malloc(rom_size_pow2)) == NULL)
+   if ((ROM = FCEU_ReadChip(fp, iNESCart.PRGRomSize, rom_size_pow2, &got)) == NULL)
       return 0;
-
-   memset(ROM, 0xFF, rom_size_pow2);
-   if (FCEU_fread(ROM, 1, iNESCart.PRGRomSize, fp) != (size_t)iNESCart.PRGRomSize)
+   if (got != (uint32_t)iNESCart.PRGRomSize)
       FCEU_PrintError(" PRG ROM block truncated; remaining bytes left as 0xFF (open bus).\n");
    RepeatChip(ROM, rom_chip, rom_size_pow2);
 
@@ -1294,11 +1295,9 @@ static int iNES_LoadFile(const char *name, FCEUFILE *fp)
       rom_chip       = uppow2(iNESCart.CHRRomSize);
       vrom_size_pow2 = rom_chip < 0x2000 ? 0x2000 : rom_chip;
 
-      if ((VROM = (uint8_t*)FCEU_malloc(vrom_size_pow2)) == NULL)
+      if ((VROM = FCEU_ReadChip(fp, iNESCart.CHRRomSize, vrom_size_pow2, &got)) == NULL)
          return 0;
-
-      memset(VROM, 0xFF, vrom_size_pow2);
-      if (FCEU_fread(VROM, 1, iNESCart.CHRRomSize, fp) != (size_t)iNESCart.CHRRomSize)
+      if (got != (uint32_t)iNESCart.CHRRomSize)
          FCEU_PrintError(" CHR ROM block truncated; remaining bytes left as 0xFF.\n");
       RepeatChip(VROM, rom_chip, vrom_size_pow2);
    }
@@ -1336,7 +1335,9 @@ static int iNES_LoadFile(const char *name, FCEUFILE *fp)
    }
 #endif
 
+   /* The name of the file alone: folders are often named after regions. */
    if (iNESCart.iNES2 == 0 && name) {
+      name = path_basename(name);
       if (strstr(name, "(E)") || strstr(name, "(e)") ||
             strstr(name, "(Europe)") || strstr(name, "(PAL)") ||
             strstr(name, "(F)") || strstr(name, "(f)") ||

@@ -176,9 +176,6 @@ static enum retro_pixel_format active_pixformat = RETRO_PIXEL_FORMAT_UNKNOWN;
  * game itself has not finished loading yet (hdnes_active is only raised
  * by HDNes_PostLoadInit). */
 static int hd_pack_pending = 0;
-/* Soft-patched ROM copy produced from the pack's <patch> IPS; owned
- * here for the lifetime of the loaded game. */
-static uint8_t *hd_patched_rom = NULL;
 #endif
 
 /*
@@ -4068,6 +4065,10 @@ bool retro_load_game(const struct retro_game_info *info)
    struct retro_game_info_ext *info_ext = NULL;
    const uint8_t *content_data          = NULL;
    size_t content_size                  = 0;
+#ifdef HAVE_HDPACK
+   /* The ROM with the pack's <patch> IPS applied, until it is loaded. */
+   uint8_t *hd_patched_rom              = NULL;
+#endif
    char content_path[2048]              = {0};
 
    /* Attempt to fetch extended game info */
@@ -4090,17 +4091,20 @@ bool retro_load_game(const struct retro_game_info *info)
                info_ext->name,
                info_ext->ext);
       }
-      else
+      else if (info_ext->full_path)
          strlcpy(content_path, info_ext->full_path,
                sizeof(content_path));
    }
    else
    {
-      if (!info || string_is_empty(info->path))
+      if (!info || (string_is_empty(info->path) && !info->data))
          return false;
 
-      strlcpy(content_path, info->path,
-            sizeof(content_path));
+      content_data = (const uint8_t *)info->data;
+      content_size = info->size;
+      if (info->path)
+         strlcpy(content_path, info->path,
+               sizeof(content_path));
    }
 
 #ifdef HAVE_HDPACK
@@ -4208,11 +4212,6 @@ bool retro_load_game(const struct retro_game_info *info)
     * copy so packs that rely on soft-patched game behaviour - e.g.
     * button-driven overlay triggers - work out of the box, matching
     * Mesen. */
-   if (hd_patched_rom)
-   {
-      free(hd_patched_rom);
-      hd_patched_rom = NULL;
-   }
    if (hd_pack_pending)
    {
       const uint8_t *hd_rom      = content_data;
@@ -4220,14 +4219,8 @@ bool retro_load_game(const struct retro_game_info *info)
       uint8_t *hd_file_buf       = NULL;
       size_t hd_patched_size     = 0;
 
-      /* Fall back to the classic game_info buffer, then to reading the
-       * content file, for frontends without GAME_INFO_EXT or with
-       * need_fullpath loading. */
-      if (!hd_rom && info && info->data && info->size)
-      {
-         hd_rom      = (const uint8_t *)info->data;
-         hd_rom_size = info->size;
-      }
+      /* Fall back to reading the content file, for frontends that load
+       * by path. */
       if (!hd_rom && content_path[0])
       {
          RFILE *hd_f = filestream_open(content_path,
@@ -4264,6 +4257,9 @@ bool retro_load_game(const struct retro_game_info *info)
 
    GameInfo = (FCEUGI*)FCEUI_LoadGame(content_path, content_data, content_size,
          frontend_post_load_init);
+#ifdef HAVE_HDPACK
+   free(hd_patched_rom);
+#endif
 
    if (!GameInfo)
    {
@@ -4486,11 +4482,6 @@ void retro_unload_game(void)
 {
 #ifdef HAVE_HDPACK
    HDNes_Unload();
-   if (hd_patched_rom)
-   {
-      free(hd_patched_rom);
-      hd_patched_rom = NULL;
-   }
 #endif
    FCEUI_CloseGame();
 #if defined(_3DS)
