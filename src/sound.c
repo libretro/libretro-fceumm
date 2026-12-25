@@ -1372,6 +1372,9 @@ void FCEUI_Sound(int Rate) {
 }
 
 void FCEUI_SetLowPass(int q) {
+	/* Not from where it stood when it was last on. */
+	if (q != FSettings.lowpass)
+		sexyfilter2_acc = 0;
 	FSettings.lowpass = q;
 }
 
@@ -1408,6 +1411,10 @@ int32_t GetExpOutput(int channel, int32_t in) {
 	return (in * v) / 256;
 }
 
+
+/* Read from older states only. */
+#define NO_OLD_ACC ((int64_t)1 << 62)
+static int64_t old_acc[3] = { NO_OLD_ACC, NO_OLD_ACC, NO_OLD_ACC };
 
 SFORMAT FCEUSND_STATEINFO[] = {
 	{ &fhcnt, 4 | FCEUSTATE_RLSB, "FHCN" },
@@ -1487,9 +1494,12 @@ SFORMAT FCEUSND_STATEINFO[] = {
 	{ &wlcount[1], sizeof(wlcount[1]) | FCEUSTATE_RLSB, "WLC2" },
 	{ &wlcount[2], sizeof(wlcount[2]) | FCEUSTATE_RLSB, "WLC3" },
 	{ &wlcount[3], sizeof(wlcount[3]) | FCEUSTATE_RLSB, "WLC4" },
-	{ &sexyfilter_acc1, sizeof(sexyfilter_acc1) | FCEUSTATE_RLSB, "FAC1" },
-	{ &sexyfilter_acc2, sizeof(sexyfilter_acc2) | FCEUSTATE_RLSB, "FAC2" },
-	{ &sexyfilter2_acc, sizeof(sexyfilter2_acc) | FCEUSTATE_RLSB, "FAC3" },
+	{ &sexyfilter_acc1, sizeof(sexyfilter_acc1) | FCEUSTATE_RLSB, "FLT1" },
+	{ &sexyfilter_acc2, sizeof(sexyfilter_acc2) | FCEUSTATE_RLSB, "FLT2" },
+	{ &sexyfilter2_acc, sizeof(sexyfilter2_acc) | FCEUSTATE_RLSB, "FLT3" },
+	{ &old_acc[0], sizeof(old_acc[0]) | FCEUSTATE_RLSB | FCEUSTATE_LOADONLY, "FAC1" },
+	{ &old_acc[1], sizeof(old_acc[1]) | FCEUSTATE_RLSB | FCEUSTATE_LOADONLY, "FAC2" },
+	{ &old_acc[2], sizeof(old_acc[2]) | FCEUSTATE_RLSB | FCEUSTATE_LOADONLY, "FAC3" },
 	{ &lq_tcout, sizeof(lq_tcout) | FCEUSTATE_RLSB, "TCOU"},
 
 /* Historical note: this entry was excluded on big-endian hosts
@@ -1546,6 +1556,19 @@ void FCEUSND_LoadState(int version) {
 		lengthcount[i] &= 0xFF;
 	for (i = 0; i < 32; i++)
 		Wave[i] = BOUND(Wave[i], 1 << 24);
+	/* Older states hold them at the volume of the time, taken to be the
+	 * one now. */
+	for (i = 0; i < 3; i++)
+	{
+		int64_t *acc = i == 0 ? &sexyfilter_acc1 : i == 1 ? &sexyfilter_acc2
+			: &sexyfilter2_acc;
+		if (old_acc[i] == NO_OLD_ACC)
+			continue;
+		*acc = BOUND(old_acc[i], (int64_t)1 << 46);
+		if (FSettings.SoundVolume > 0)
+			*acc = *acc * 256 / FSettings.SoundVolume;
+		old_acc[i] = NO_OLD_ACC;
+	}
 	sexyfilter_acc1 = BOUND(sexyfilter_acc1, (int64_t)1 << 46);
 	sexyfilter_acc2 = BOUND(sexyfilter_acc2, (int64_t)1 << 46);
 	sexyfilter2_acc = BOUND(sexyfilter2_acc, (int64_t)1 << 46);

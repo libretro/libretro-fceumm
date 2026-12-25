@@ -27,6 +27,8 @@
 
 int FCEUSS_Load_Mem(const void *buf, size_t size);
 size_t FCEUSS_Save_Mem(void *buf, size_t size);
+/* Room for any state of this game. */
+size_t FCEUSS_Max_Size(void);
 
 typedef struct {
 	void *v;
@@ -36,13 +38,15 @@ typedef struct {
 
 /* A chunk kept in the state for state outside the SFORMAT tables, such
  * as a frontend filter or a sound mode's history. Each slot has its own
- * chunk type. size() is 0 when there is nothing to keep, and nothing is
+ * chunk type. max_size is the most size() ever is, whatever options are
+ * changed during play. size() is 0 when there is nothing to keep, and nothing is
  * written.
  * save() writes size() bytes, little-endian, straight into the state
  * buffer; load() reads the chunk where it lies in the loaded buffer and
  * checks len itself; absent() runs when a loaded state has no chunk. */
 typedef struct
 {
+	size_t max_size;
 	size_t (*size)(void);
 	void (*save)(uint8_t *dst);
 	void (*load)(const uint8_t *src, size_t len);

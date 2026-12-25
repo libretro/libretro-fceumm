@@ -43,8 +43,21 @@ void SexyFilter_Reset(void)
     * every cart load, so it doesn't need to be reset here. */
 }
 
+/* What a frame's filtered samples come to at the player's volume, 256
+ * being all of it. The volume is the last step, so that neither changing
+ * it nor loading a state saved at another one disturbs the filters, and
+ * states do not depend on it. 'v' has 16 fractional bits and 'round' is
+ * in those of the product. */
+static INLINE int32_t ApplyVolume(int64_t v, int64_t volume, int32_t round) {
+	int64_t t = (v * volume + round) >> 24;
+	if (t > 32767) t = 32767;
+	if (t < -32768) t = -32768;
+	return (int32_t)t;
+}
+
 void SexyFilter2(int32_t *in, int32_t count) {
 	int64_t  coeff;
+	const int64_t volume = FSettings.SoundVolume;
 	uint32_t rate = FSettings.SndRate ? FSettings.SndRate
 	                                  : SEXYFILTER2_REF_RATE;
 
@@ -71,17 +84,19 @@ void SexyFilter2(int32_t *in, int32_t count) {
 		dropcurrent = (diff * coeff + (1 << 15)) >> 16;
 
 		sexyfilter2_acc += dropcurrent;
-		*in = (int32_t)(sexyfilter2_acc >> 16);
+		*in = ApplyVolume(sexyfilter2_acc, volume, 0);
 		in++;
 	}
 }
 
 void SexyFilter(int32_t *in, int32_t *out, int32_t count) {
 	int32_t mul1, mul2, vmul;
+	const int lowpass    = FSettings.lowpass;
+	const int64_t volume = FSettings.SoundVolume;
 
 	mul1 = (94 << 16) / FSettings.SndRate;
 	mul2 = (24 << 16) / FSettings.SndRate;
-	vmul = (FSettings.SoundVolume << 16) * 3 / 4 / 100;
+	vmul = (256 << 16) * 3 / 4 / 100;
 
 	if (FSettings.soundq)
 		vmul /= 4;
@@ -105,11 +120,14 @@ void SexyFilter(int32_t *in, int32_t *out, int32_t count) {
 		 * remove it - the LQ accumulation path depends on it. */
 		*in = 0;
 		{
-			int32_t t = (int32_t)((sexyfilter_acc1 - ino + sexyfilter_acc2
-			            + (1 << 15)) >> 16);
-			if (t > 32767) t = 32767;
-			if (t < -32768) t = -32768;
-			*out = t;
+			int64_t t = sexyfilter_acc1 - ino + sexyfilter_acc2;
+			if (lowpass) { /* SexyFilter2 comes next */
+				t = (t + (1 << 15)) >> 16;
+				if (t > (1 << 24)) t = 1 << 24;
+				if (t < -(1 << 24)) t = -(1 << 24);
+				*out = (int32_t)t;
+			} else
+				*out = ApplyVolume(t, volume, 1 << 23);
 		}
 		in++;
 		out++;
@@ -336,6 +354,7 @@ static void neofilter_chunk_load(const uint8_t *src, size_t len) {
 }
 
 const fceuss_host_chunk_t neofilter_state_chunk = {
+	NEOFILTER_CHUNK_HEADER + (SQ2NCOEFFS + 1) * 4,
 	neofilter_chunk_size,
 	neofilter_chunk_save,
 	neofilter_chunk_load,

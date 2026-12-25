@@ -1149,6 +1149,8 @@ static void (*stereo_filter_apply)(int32_t *sound_buffer, size_t size) = stereo_
  * then len little-endian 16-bit samples. Nothing is kept while the
  * filter is off. */
 #define STEREO_CHUNK_HEADER 12
+/* 32 ms at 96 kHz. */
+#define STEREO_DELAY_MAX 3072
 
 static void stereo_put32(uint8_t *d, uint32_t v)
 {
@@ -1221,6 +1223,7 @@ static void stereo_chunk_load(const uint8_t *src, size_t len)
 }
 
 static const fceuss_host_chunk_t stereo_host_chunk = {
+   STEREO_CHUNK_HEADER + STEREO_DELAY_MAX * 2,
    stereo_chunk_size,
    stereo_chunk_save,
    stereo_chunk_load,
@@ -1243,6 +1246,8 @@ static void stereo_filter_init_delay(void)
 
    if (!len)
       return;
+   if (len > STEREO_DELAY_MAX)
+      len = STEREO_DELAY_MAX;
    stereo_filter_delay.ring = (uint16_t *)malloc(len * sizeof(uint16_t));
    if (!stereo_filter_delay.ring)
       return;
@@ -1256,8 +1261,6 @@ static void stereo_filter_deinit(void)
 {
    stereo_filter_deinit_delay();
    stereo_filter_apply = stereo_filter_apply_null;
-   /* The savestate size follows the delay. */
-   serialize_size = 0;
 }
 
 static void stereo_filter_init(void)
@@ -2621,11 +2624,7 @@ static void check_variables(bool startup)
       else if (!strcmp(var.value, "Very High"))
          sndquality = 2;
       if (sndquality != oldval)
-      {
          FCEUI_SetSoundQuality(sndquality);
-         /* The savestate size follows the sound quality. */
-         serialize_size = 0;
-      }
    }
 
    var.key = "fceumm_sndlowpass";
@@ -3521,14 +3520,18 @@ void retro_run(void)
 
 size_t retro_serialize_size(void)
 {
+   /* It has room for what any option adds, since run-ahead, rewind and
+    * netplay ask only once. */
    if (serialize_size == 0)
-      serialize_size = FCEUSS_Save_Mem(NULL, 0);
+      serialize_size = FCEUSS_Max_Size();
 
    return serialize_size;
 }
 
 bool retro_serialize(void *data, size_t size)
 {
+   size_t used;
+
    /* Cannot save state while Game Genie
     * screen is open */
    if (geniestage == 1)
@@ -3540,7 +3543,8 @@ bool retro_serialize(void *data, size_t size)
 #ifdef HAVE_HDPACK
    HDNes_AudioPreSave();
 #endif
-   FCEUSS_Save_Mem(data, size);
+   used = FCEUSS_Save_Mem(data, size);
+   memset((uint8_t *)data + used, 0, size - used);
    return true;
 }
 

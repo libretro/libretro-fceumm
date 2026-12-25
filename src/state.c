@@ -638,6 +638,24 @@ size_t FCEUSS_Save_Mem(void *buf, size_t size)
    return (size_t)totalsize + 16;
 }
 
+size_t FCEUSS_Max_Size(void)
+{
+   size_t size = FCEUSS_Save_Mem(NULL, 0);
+   int x;
+
+   for (x = 0; x < FCEUSS_CHUNKS; x++)
+   {
+      size_t n;
+      if (!state_host_chunk[x])
+         continue;
+      n = state_host_chunk[x]->size();
+      size += state_host_chunk[x]->max_size + 5;
+      if (n)
+         size -= n + 5;
+   }
+   return size;
+}
+
 int FCEUSS_Load_Mem(const void *buf, size_t size)
 {
    state_stream_t ss;
