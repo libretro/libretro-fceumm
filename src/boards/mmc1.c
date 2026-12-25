@@ -182,7 +182,14 @@ static DECLFW(MMC1_write) {
 	}
 }
 
+static void MMC1_CheckBuffer(void) {
+	/* The fifth bit empties the buffer. */
+	if (BufferShift > 4)
+		BufferShift = Buffer = 0;
+}
+
 static void MMC1_Restore(int version) {
+	MMC1_CheckBuffer();
 	MMC1MIRROR();
 	MMC1CHR();
 	MMC1PRG();
@@ -551,6 +558,7 @@ static void M297Power(void) {
 }
 
 static void M297StateRestore(int version) {
+	MMC1_CheckBuffer();
 	Sync();
 }
 
@@ -599,6 +607,12 @@ static DECLFW(M543Write) {
 	}
 }
 
+static void M543StateRestore(int version) {
+	if (shift > 3)
+		shift = bits = 0;
+	MMC1_Restore(version);
+}
+
 static void M543Reset(void) {
 	bits = 0;
 	shift = 0;
@@ -624,6 +638,7 @@ void Mapper543_Init(CartInfo *info) {
 	MMC1CHRHook4 = M543CHR4;
 	MMC1PRGHook16 = M543PRG16;
 	MMC1WRAMHook8 = M543WRAM8;
+	GameStateRestore = M543StateRestore;
 	AddExState(&bits, 1, 0, "BITS");
 	AddExState(&shift, 1, 0, "SHFT");
 	AddExState(&outerBank, 1, 0, "BANK");

@@ -92,6 +92,9 @@ static void LH53Close(void) {
 }
 
 static void StateRestore(int version) {
+	/* All counts past the end are the same. */
+	if (IRQCount < 0 || IRQCount > 7560)
+		IRQCount = 7561;
 	Sync();
 }
 

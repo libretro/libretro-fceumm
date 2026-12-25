@@ -482,6 +482,7 @@ static void Close(void)
 
 static void StateRestore(int version)
 {
+   dipswitch &= 7;
    Sync();
 }
 

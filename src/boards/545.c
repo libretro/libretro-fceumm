@@ -29,7 +29,7 @@ static uint8_t reg;
 static void sync () {
 	MMC3_syncWRAM(0);
 	MMC3_syncPRG(0x7F, 0x00);
-	MMC3_syncCHR(0x7F, reg <<7 | ~reg <<4 &0x40);
+	MMC3_syncCHR(0x7F, reg <<7 | (~reg &0x04) <<4);
 	MMC3_syncMirror();
 }
 

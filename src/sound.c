@@ -1591,6 +1591,8 @@ void FCEUSND_LoadState(int version) {
 	/* Expansion sound is filled up to the same point. */
 	if (GameExpSound.HiSync)
 		GameExpSound.HiSync(ChannelBC[0]);
+	if (GameExpSound.StateLoaded)
+		GameExpSound.StateLoaded();
 	for (i = 0; i < 4; i++)
 	{
 		/* Up to the longest period of a pulse, the triangle and the

@@ -464,7 +464,8 @@ static void COOLGIRL_Sync_CHR(void) {
 }
 
 static void COOLGIRL_Sync_Mirroring(void) {
-	if (!four_screen)
+	/* The four screens are the last 4 KiB of 256 KiB of CHR RAM. */
+	if (!four_screen || !UNIFchrrama || (CHR_SIZE && CHR_SIZE < 0x40000))
 	{
 		if (!((mapper == 0x14) && (flags & 1))) /* Mapper #189? */
 			setmirror((mirroring < 2) ? (mirroring ^ 1) : mirroring);

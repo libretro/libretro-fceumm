@@ -40,7 +40,7 @@ static void Mapper268_PRGWrap(uint32_t A, uint8_t V) {
 			     | EXPREGS[1] <<3  &0x0080
 			     | EXPREGS[1] <<6  &0x0300
 			     | EXPREGS[0] <<6  &0x0C00
-			     |~EXPREGS[1] <<12 &0x1000;
+			     |(~EXPREGS[1] &0x01) <<12;
 		break;
 	case 2:		/* Later revision with different arrangement of register 1 */
 		prgMaskGNROM =EXPREGS[3] &0x10? (EXPREGS[1] &0x10? 0x01: 0x03): 0x00;

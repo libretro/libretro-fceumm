@@ -34,7 +34,9 @@
  *
  * "boards [first [last]]" runs every mapper instead: a program writes
  * pseudo-random values to the board's registers, and run-ahead must give
- * the pictures, sound and RAM that plain play does. The number of the
+ * the pictures, sound and RAM that plain play does. States with a field
+ * of the board's out of range must then load without a crash, which an
+ * address sanitizer build shows best. The number of the
  * board is printed before it runs, so a crash names it. It takes about
  * half a minute for all of them. "submappers [first [last]]" does the
  * same for submappers 1 to 15, passing over those that play like
@@ -1423,6 +1425,43 @@ static unsigned long board_start(void)
    return h | 1;
 }
 
+/* Loads the state with one small field of the board's at a time set to
+ * all ones, then to zero with only the last byte all ones. */
+static void bad_board_states(const unsigned char *good, unsigned char *bad, size_t size)
+{
+   size_t at = 16, end, field, len;
+
+   while (at + 5 <= size)
+   {
+      end = at + 5 + ((size_t)good[at + 1] | (size_t)good[at + 2] << 8
+            | (size_t)good[at + 3] << 16);
+      if (end > size)
+         break;
+      /* Chunk 16 is the board's: a name, a length and the data. */
+      for (field = at + 5; good[at] == 16 && field + 8 <= end; field += 8 + len)
+      {
+         len = (size_t)good[field + 4] | (size_t)good[field + 5] << 8
+            | (size_t)good[field + 6] << 16;
+         if (len > end - field - 8)
+            break;
+         if (len > 8)
+            continue;
+         memcpy(bad, good, size);
+         memset(bad + field + 8, 0xFF, len);
+         c.unserialize(bad, size);
+         run_frame();
+         if (len < 2)
+            continue;
+         memcpy(bad, good, size);
+         memset(bad + field + 8, 0, len - 1);
+         bad[field + 7 + len] = 0xFF;
+         c.unserialize(bad, size);
+         run_frame();
+      }
+      at = end;
+   }
+}
+
 static int run_board(const char *name)
 {
    unsigned long plain[BOARD_FRAMES];
@@ -1453,6 +1492,7 @@ static int run_board(const char *name)
          run_frame();
          c.unserialize(ahead, size);
       }
+      bad_board_states(start, ahead, size);
    }
    else
       diff = 0;

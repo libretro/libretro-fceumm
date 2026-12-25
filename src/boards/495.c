@@ -62,6 +62,8 @@ static DECLFW (writeReg) {
 }
 
 static void restore (int version) {
+	latch[0] &= 1;
+	latch[1] &= 1;
 	sync();
 }
 

@@ -152,6 +152,8 @@ void MMC1_addExState(void) {
 }
 
 void MMC1_restore (int version) {
+	/* The fifth bit empties the shift register. */
+	if (MMC1_bits > 4) MMC1_bits = MMC1_shift = 0;
 	MMC1_cbSync();
 }
 

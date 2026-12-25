@@ -108,7 +108,7 @@ static void wrapCHR (uint32_t A, uint8_t V) {
 		chrOR = (EXPREGS[0] <<4 &0x080 | (EXPREGS[0] ^0x20) <<3 &0x100 | EXPREGS[0] <<5 &0x200) &~chrAND;
 	else
 	if (submapper == 4) /* LD822 PCB - CHR A20..A18 = PRG A20..A18 */
-		chrOR = (EXPREGS[0] <<4 &0x080 | EXPREGS[0] <<7 &0x100 | ~EXPREGS[0] <<4 &0x200 | EXPREGS[0] <<6 &0x400) &~chrAND;
+		chrOR = (EXPREGS[0] <<4 &0x080 | EXPREGS[0] <<7 &0x100 | (~EXPREGS[0] &0x20) <<4 | EXPREGS[0] <<6 &0x400) &~chrAND;
 	else
 		chrOR = ((EXPREGS[0] ^0x20) <<4 &0x380 | EXPREGS[0] <<8 &0x400) &~chrAND;
 

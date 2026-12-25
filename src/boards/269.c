@@ -47,7 +47,7 @@ static void M269PW(uint32_t A, uint8_t V) {
 
 static DECLFW(M269Write5) {
 	if (!(EXPREGS[3] & 0x80)) {
-		EXPREGS[EXPREGS[4]] = V;
+		EXPREGS[EXPREGS[4] & 3] = V;
 		EXPREGS[4] = (EXPREGS[4] + 1) & 3;
 		FixMMC3PRG(MMC3_cmd);
 		FixMMC3CHR(MMC3_cmd);

@@ -93,6 +93,7 @@ static void FP_FASTAPASS(1) M67IRQ(int a) {
 }
 
 static void StateRestore(int version) {
+	suntoggle &= 1;
 	Sync();
 }
 

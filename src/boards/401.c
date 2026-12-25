@@ -54,7 +54,7 @@ static DECLFR(M401Read) {
 static DECLFW(M401Write) {
 	/* FCEU_printf("Wr A:%04x V:%02x index:%d\n", A, V, EXPREGS[4]); */
 	if (!(EXPREGS[3] & 0x40)) {
-		EXPREGS[EXPREGS[4]] = V;
+		EXPREGS[EXPREGS[4] & 3] = V;
 		EXPREGS[4] = (EXPREGS[4] + 1) & 3;
 		FixMMC3PRG(MMC3_cmd);
 		FixMMC3CHR(MMC3_cmd);

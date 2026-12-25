@@ -59,6 +59,7 @@ typedef struct {
 	void (*NeoFill)(int32_t *WaveBuf, int Count);
 	void (*HiFill)(void);
 	void (*HiSync)(int32_t ts);
+	void (*StateLoaded)(void);
 
 	void (*RChange)(void);
 	void (*Kill)(void);

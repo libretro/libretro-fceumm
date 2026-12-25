@@ -54,7 +54,7 @@ static void K1053_sync (void) {
 			chrWritable =0;
 			break;			
 	}
-	SetupCartCHRMapping(0, CHRptr[0], 0x8000, chrWritable);
+	SetupCartCHRMapping(0, CHRptr[0], CHRsize[0] < 0x8000? CHRsize[0]: 0x8000, chrWritable);
 	setchr8(regData[1]);
 	setmirror(regData[0] &0x40? MI_H: MI_V);
 }

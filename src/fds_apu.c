@@ -413,9 +413,23 @@ static void RenderSoundHQ(void) {
 
 static void HQSync(int32_t ts) {
 	FBC = ts;
-	/* Less than one unit clock either way, also from a state. */
+}
+
+/* Bounds what a state holds to what the unit reaches. */
+static void StateLoaded(void) {
+	int i;
+	/* Less than one unit clock either way. */
 	if (fdso.count > ((int64_t)1 << 40) || fdso.count < -((int64_t)1 << 40))
 		fdso.count = 0;
+	if (fdso.sample_out_cache < 0 || fdso.sample_out_cache > 0x7FFF)
+		fdso.sample_out_cache = 0;
+	if (fdso.env_divider < 0 || fdso.env_divider > 0xFF * 8)
+		fdso.env_divider = 0;
+	if (fdso.mod_output < -258 || fdso.mod_output > 258)
+		fdso.mod_output = 0;
+	for (i = 0; i < 2; i++)
+		if (fdso.EnvUnits[i].counter < 0 || fdso.EnvUnits[i].counter > 0x100)
+			fdso.EnvUnits[i].counter = 0;
 }
 
 static void FDSSound(int c) {
@@ -477,6 +491,7 @@ void FDSSoundReset(void) {
 	FDS_ESI();
 
 	GameExpSound.HiSync  = HQSync;
+	GameExpSound.StateLoaded = StateLoaded;
 	GameExpSound.HiFill  = RenderSoundHQ;
 	GameExpSound.Fill    = FDSSound;
 	GameExpSound.RChange = FDS_ESI;

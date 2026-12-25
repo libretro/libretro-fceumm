@@ -48,6 +48,9 @@ static uint8_t IRQCount, IRQa, IRQReload;
 static uint8_t pcm_enable = 0, pcm_irq = 0;
 static int16_t pcm_addr, pcm_size, pcm_latch, pcm_clock = 0xE1;
 
+/* MMC1 Registers (mapper 408) */
+static uint8_t MMC1_shift, MMC1_bits, MMC1_reg[4];
+
 static writefunc defapuwrite[64];
 static readfunc defapuread[64];
 
@@ -391,6 +394,8 @@ static void UNLOneBusReset(void) {
 }
 
 static void StateRestore(int version) {
+	if (MMC1_bits > 4)
+		MMC1_bits = MMC1_shift = 0;
 	Sync();
 }
 
@@ -476,7 +481,6 @@ void Mapper270_Init(CartInfo *info) {
 	Sync = Sync270;
 }
 
-static uint8_t MMC1_shift, MMC1_bits, MMC1_reg[4];
 static uint8_t* securityROM_data;
 static uint8_t securityROM_output;
 static uint16_t securityROM_state;
