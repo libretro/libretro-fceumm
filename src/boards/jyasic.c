@@ -145,7 +145,7 @@ static void syncCHR (int AND, int OR)
       }
    }
 
-   PPUCHRRAM = (mode[2] & 0x40) ? 0xFF: 0x00; /* Write-protect or write-enable CHR-RAM */
+   if (~mode[2] & 0x40) PPUCHRRAM = 0x00; /* Write-protect CHR-RAM; ROM is never written */
 }
 
 static void syncNT (int AND, int OR)

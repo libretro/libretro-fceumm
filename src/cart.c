@@ -377,6 +377,7 @@ void setmirrorw(int a, int b, int c, int d) {
 	vnapage[1] = NTARAM + b * 0x400;
 	vnapage[2] = NTARAM + c * 0x400;
 	vnapage[3] = NTARAM + d * 0x400;
+	PPUNTARAM = 0xF;
 }
 
 void FASTAPASS(1) setmirror(int t) {

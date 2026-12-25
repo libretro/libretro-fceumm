@@ -190,6 +190,11 @@ static const case_t cases[] = {
    { "91: no outer banks on one variant", 91, 1, 16, 64,
       { { 0x7000, 0x2 }, { 0x8003, 0x0 } },
       { 2, 0, 0x1E, 0x1F }, { X, X, X, X, X, X, X, X }, 0 },
+   { "209: nametables in RAM can be written after ones in ROM", 209, -1, 32, 128,
+      { { 0xD000, 0x60 }, { 0xB001, 1 }, { 0xB003, 1 }, { 0xD001, 8 }, { 0xD000, 0 } },
+      { X, X, X, X }, { X, X, X, X, X, X, X, X }, VERTICAL },
+   { "90: CHR ROM is never written", 90, -1, 32, 64, { { 0xD002, 0x40 }, { 0x1000, RAM } },
+      { X, X, X, X }, { X, X, X, X, 4, X, X, X }, 0 },
    { "117: mirroring changes at once", 117, -1, 16, 32,
       { { 0xD000, 0x1 } },
       { X, X, X, X }, { X, X, X, X, X, X, X, X }, HORIZONTAL }
