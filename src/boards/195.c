@@ -80,6 +80,7 @@ static void Mapper195_Close(void) {
 	if (CHRRAM)
 		FCEU_gfree(CHRRAM);
 	CHRRAM = NULL;
+	GenMMC3Close();
 }
 
 void Mapper195_Init(CartInfo *info) {

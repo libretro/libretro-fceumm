@@ -135,6 +135,12 @@ static DECLFW(Mapper268_WriteReg) {
 	}
 }
 
+/* J-852C: a bit of the first CHR register selects the PRG chip. */
+static DECLFW(Mapper268_WriteMMC3) {
+	MMC3_CMDWrite(A, V);
+	if ((A &0xE001) ==0x8001 && !(MMC3_cmd &7)) FixMMC3PRG(MMC3_cmd);
+}
+
 static void Mapper268_Reset(void) {
 	EXPREGS[0] =EXPREGS[1] =EXPREGS[2] =EXPREGS[3] =EXPREGS[4] =EXPREGS[5] =EXPREGS[6] =0;
 	MMC3RegReset();
@@ -144,6 +150,7 @@ static void Mapper268_Power(void) {
 	EXPREGS[0] =EXPREGS[1] =EXPREGS[2] =EXPREGS[3] =EXPREGS[4] =EXPREGS[5] =EXPREGS[6] =0;
 	GenMMC3Power();
 	SetReadHandler(0x6000, 0x7FFF, Mapper268_ReadWRAM);
+	if ((submapper &~1) ==6) SetWriteHandler(0x8000, 0x9FFF, Mapper268_WriteMMC3);
 	if (submapper &1) {
 		SetWriteHandler(0x5000, 0x5FFF, Mapper268_WriteReg);
 		SetWriteHandler(0x6000, 0x7FFF, Mapper268_WriteWRAM);

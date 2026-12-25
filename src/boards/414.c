@@ -55,6 +55,7 @@ static DECLFW(M414Write) {
 }
 
 static void M414Power(void) {
+	FCEUSS_ClearRegs(StateRegs);
 	dipswitch =0;
 	Sync();
 	SetReadHandler(0x8000, 0xFFFF, CartBR);

@@ -67,6 +67,11 @@ static DECLFW(Mapper465_WriteLatch)
    Mapper465_Sync();
 }
 
+static void Mapper465_Restore(int version)
+{
+   Mapper465_Sync();
+}
+
 static void Mapper465_Reset(void)
 {
    latchAddr =latchData =0;
@@ -85,5 +90,6 @@ void Mapper465_Init(CartInfo *info)
 {
    info->Power       = Mapper465_Power;
    info->Reset       = Mapper465_Reset;
+   GameStateRestore = Mapper465_Restore;
    AddExState(StateRegs, ~0, 0, 0);
 }

@@ -26,6 +26,7 @@
 static uint8_t WRAM[2048];
 
 static void MALEEPower(void) {
+	memset(WRAM, 0, sizeof(WRAM));
 	setprg2r(0x10, 0x7000, 0);
 	SetReadHandler(0x8000, 0xFFFF, CartBR);
 	SetReadHandler(0x6000, 0x67FF, CartBR);

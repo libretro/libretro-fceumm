@@ -49,6 +49,7 @@ void Mapper636_Init (CartInfo *info) {
 	info->Power = power;
 	info->Reset = Latch_clear;
 	info->battery = 1;
+	memset(x24c0x_data, 0, 512);
 	info->SaveGame[0] = x24c0x_data + 256;
 	info->SaveGameLen[0] = 256;
 	AddExState(x24c0x_data + 256, 256, 0, "DAT2");

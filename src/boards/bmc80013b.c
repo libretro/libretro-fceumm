@@ -56,6 +56,7 @@ static DECLFW(BMC80013BWrite) {
 }
 
 static void BMC80013BPower(void) {
+	FCEUSS_ClearRegs(StateRegs);
 	Sync();
 	setchr8(0);
 	SetReadHandler(0x8000, 0xFFFF, CartBR);

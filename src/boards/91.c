@@ -87,6 +87,7 @@ static DECLFW(M91Write2) {
 }
 
 static void M91Power(void) {
+	FCEUSS_ClearRegs(StateRegs);
 	Sync();
 	SetReadHandler(0x8000, 0xffff, CartBR);
 	SetWriteHandler(0x6000, 0x6fff, M91Write0);

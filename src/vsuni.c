@@ -149,6 +149,7 @@ void FCEU_VSUniSwap(uint8_t *j0, uint8_t *j1) {
 void FCEU_VSUniPower(void) {
 	coinon = 0;
 	VSindex = 0;
+	xevselect = 0;
 
 	if (secptr)
 		SetReadHandler(0x5e00, 0x5e01, VSSecRead);
@@ -365,5 +366,6 @@ SFORMAT FCEUVSUNI_STATEINFO[] = {
 	{ &vsdip, 1, "vsdp" },
 	{ &coinon, 1, "vscn" },
 	{ &VSindex, 1, "vsin" },
+	{ &xevselect, 1, "vsxe" },
 	{ 0 }
 };

@@ -90,6 +90,7 @@ static void horizontalBlanking () {
 }
 
 static void power (void) {
+	FCEUSS_ClearRegs(stateRegs);
 	pcmAddress =pcmControl =lasttime =0;
 	scanlineCounter =scanlineReload =scanlineIRQ =0;
 	sync();

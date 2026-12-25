@@ -34,11 +34,12 @@
  *
  * "boards [first [last]]" runs every mapper instead: a program writes
  * pseudo-random values to the board's registers, and run-ahead must give
- * the pictures, sound and RAM that plain play does. States with a field
+ * the pictures, sound and RAM that plain play does, as must the same
+ * image when it is loaded again. States with a field
  * of the board's out of range must then load without a crash, which an
  * address sanitizer build shows best. The number of the
  * board is printed before it runs, so a crash names it. It takes about
- * half a minute for all of them. "submappers [first [last]]" does the
+ * a minute for all of them. "submappers [first [last]]" does the
  * same for submappers 1 to 15, passing over those that play like
  * submapper 0, and "unif src/unif.c [name ...]" for the UNIF boards that
  * file lists. */
@@ -1462,19 +1463,18 @@ static void bad_board_states(const unsigned char *good, unsigned char *bad, size
    }
 }
 
-static int run_board(const char *name)
+/* Saves after 'warm' frames. */
+static int run_board_from(const char *name, int warm)
 {
    unsigned long plain[BOARD_FRAMES];
    unsigned char *start, *ahead;
    size_t size;
    int i, diff = -1;
 
-   printf("board %s\n", name);
-   fflush(stdout);
    if (!load_board())
       return 0;            /* no such board */
 
-   for (i = 0; i < BOARD_FRAMES; i++)
+   for (i = 0; i < warm; i++)
       run_frame();
    size  = c.serialize_size();
    start = (unsigned char *)malloc(size);
@@ -1492,7 +1492,8 @@ static int run_board(const char *name)
          run_frame();
          c.unserialize(ahead, size);
       }
-      bad_board_states(start, ahead, size);
+      if (warm == BOARD_FRAMES)
+         bad_board_states(start, ahead, size);
    }
    else
       diff = 0;
@@ -1502,6 +1503,26 @@ static int run_board(const char *name)
    if (diff >= 0)
       printf("board %s FAIL: frame %d differs\n", name, diff);
    return diff >= 0;
+}
+
+static int run_board(const char *name)
+{
+   unsigned long first;
+   int fail = 0;
+
+   printf("board %s\n", name);
+   fflush(stdout);
+   first = board_start();
+   if (!first)
+      return 0;
+   fail |= run_board_from(name, 5);
+   fail |= run_board_from(name, BOARD_FRAMES);
+   if (board_start() != first)
+   {
+      printf("board %s FAIL: plays differently when loaded again\n", name);
+      fail = 1;
+   }
+   return fail;
 }
 
 static int run_boards(unsigned first, unsigned last, int submappers)
@@ -1573,6 +1594,36 @@ static int run_unif(const char *source, int count, char **names)
    return fail;
 }
 
+/* Finds the core's functions and starts it. */
+static int load_core(void *lib)
+{
+   if (!load_sym(lib, "retro_set_environment", &c.set_environment)
+         || !load_sym(lib, "retro_set_video_refresh", &c.set_video_refresh)
+         || !load_sym(lib, "retro_set_audio_sample", &c.set_audio_sample)
+         || !load_sym(lib, "retro_set_audio_sample_batch", &c.set_audio_sample_batch)
+         || !load_sym(lib, "retro_set_input_poll", &c.set_input_poll)
+         || !load_sym(lib, "retro_set_input_state", &c.set_input_state)
+         || !load_sym(lib, "retro_init", &c.init)
+         || !load_sym(lib, "retro_deinit", &c.deinit)
+         || !load_sym(lib, "retro_load_game", &c.load_game)
+         || !load_sym(lib, "retro_unload_game", &c.unload_game)
+         || !load_sym(lib, "retro_run", &c.run)
+         || !load_sym(lib, "retro_get_memory_data", &c.get_memory_data)
+         || !load_sym(lib, "retro_serialize_size", &c.serialize_size)
+         || !load_sym(lib, "retro_serialize", &c.serialize)
+         || !load_sym(lib, "retro_unserialize", &c.unserialize))
+      return 0;
+
+   c.set_environment(env_cb);
+   c.init();
+   c.set_video_refresh(video_cb);
+   c.set_audio_sample(audio_cb);
+   c.set_audio_sample_batch(audio_batch_cb);
+   c.set_input_poll(input_poll_cb);
+   c.set_input_state(input_state_cb);
+   return 1;
+}
+
 int main(int argc, char **argv)
 {
    void *lib;
@@ -1605,30 +1656,8 @@ int main(int argc, char **argv)
       fprintf(stderr, "cannot load %s\n", argv[1]);
       return 1;
    }
-   if (!load_sym(lib, "retro_set_environment", &c.set_environment)
-         || !load_sym(lib, "retro_set_video_refresh", &c.set_video_refresh)
-         || !load_sym(lib, "retro_set_audio_sample", &c.set_audio_sample)
-         || !load_sym(lib, "retro_set_audio_sample_batch", &c.set_audio_sample_batch)
-         || !load_sym(lib, "retro_set_input_poll", &c.set_input_poll)
-         || !load_sym(lib, "retro_set_input_state", &c.set_input_state)
-         || !load_sym(lib, "retro_init", &c.init)
-         || !load_sym(lib, "retro_deinit", &c.deinit)
-         || !load_sym(lib, "retro_load_game", &c.load_game)
-         || !load_sym(lib, "retro_unload_game", &c.unload_game)
-         || !load_sym(lib, "retro_run", &c.run)
-         || !load_sym(lib, "retro_get_memory_data", &c.get_memory_data)
-         || !load_sym(lib, "retro_serialize_size", &c.serialize_size)
-         || !load_sym(lib, "retro_serialize", &c.serialize)
-         || !load_sym(lib, "retro_unserialize", &c.unserialize))
+   if (!load_core(lib))
       return 1;
-
-   c.set_environment(env_cb);
-   c.init();
-   c.set_video_refresh(video_cb);
-   c.set_audio_sample(audio_cb);
-   c.set_audio_sample_batch(audio_batch_cb);
-   c.set_input_poll(input_poll_cb);
-   c.set_input_state(input_state_cb);
 
    if (boards)
    {

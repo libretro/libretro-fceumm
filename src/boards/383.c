@@ -29,6 +29,9 @@
 
 static void M383PRGWrap (uint32_t A, uint8_t V)
 {
+	/* WRAM, unless the menu's setting maps PRG-ROM there. */
+	if (A ==0xE000 && A17A18 !=0x30) setprg8r(0x10, 0x6000, 0);
+
 	switch(A17A18)
 	{
 		case 0x00:

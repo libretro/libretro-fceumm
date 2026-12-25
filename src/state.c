@@ -768,6 +768,12 @@ void AddExState(void *v, uint32_t s, int type, char *desc)
    SFMDATA[SFEXINDEX].v = 0;   /* End marker. */
 }
 
+void FCEUSS_ClearRegs(const SFORMAT *regs)
+{
+   for (; regs->v; regs++)
+      memset(regs->v, 0, regs->s & FCEUSTATE_SIZE_MASK);
+}
+
 void FCEU_DrawSaveStates(uint8_t *XBuf)
 {
 }

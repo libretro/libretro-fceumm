@@ -49,6 +49,7 @@ static DECLFW(M31Write) {
 }
 
 static void M31Power(void) {
+	FCEUSS_ClearRegs(StateRegs);
 	preg[7] = ~0;
 	Sync();
 	SetReadHandler(0x8000, 0xFFFF, CartBR);

@@ -136,6 +136,7 @@ static void StateRestore(int version) {
 }
 
 void Mapper16_Init(CartInfo *info) {
+	memset(x24c0x_data, 0, 512);
 	x24c02 = 1;
 	is153 = 0;
 	info->Power = BandaiPower;
@@ -152,6 +153,7 @@ void Mapper16_Init(CartInfo *info) {
 }
 
 void Mapper159_Init(CartInfo *info) {
+	memset(x24c0x_data, 0, 512);
 	x24c02 = 0;
 	is153 = 0;
 	info->Power = BandaiPower;
@@ -437,6 +439,7 @@ static void M157Power(void) {
 }
 
 void Mapper157_Init(CartInfo *info) {
+	memset(x24c0x_data, 0, 512);
 	x24c02 = 1;
 	info->Power = M157Power;
 	MapIRQHook = BarcodeIRQHook;

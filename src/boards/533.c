@@ -40,7 +40,7 @@ static void Sync(void) {
 }
 
 static DECLFR(M533Read) {
-	return ((PRGptr[0][A] & 0xF0) | (latche >> 4));
+	return ((CartBR(A) & 0xF0) | (latche >> 4));
 }
 
 static DECLFW(M533Write) {

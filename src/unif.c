@@ -138,7 +138,7 @@ static void ResetUNIF(void) {
 	for (x = 0; x < 16; x++)
 		prg_idx[x] = chr_idx[x] = 0;
 	vramo = 0;
-	boardname = 0;
+	boardname = sboardname = 0;
 	mirrortodo = 0;
 	memset(&UNIFCart, 0, sizeof(UNIFCart));
 	UNIFchrrama = 0;
@@ -162,6 +162,7 @@ static void MooMirroring(void) {
 		/* 06-22-19 Allow override when using vertical/horizontal mirroring. */
 		SetupCartMirroring(mirrortodo, (mirrortodo >> 1) & 1, 0);
 	else if (mirrortodo == 0x4) {
+		memset(exntar, 0, sizeof(exntar));
 		SetupCartMirroring(4, 1, exntar);
 		AddExState(exntar, 2048, 0, "EXNR");
 	} else
@@ -323,7 +324,7 @@ static int EnableBattery(FCEUFILE *fp) {
 }
 
 static int LoadPRG(FCEUFILE *fp) {
-	int z;
+	int z, again;
 	uint32_t t;
 	z = uchead.ID[3] - '0';
 
@@ -336,8 +337,12 @@ static int LoadPRG(FCEUFILE *fp) {
 	if (uchead.info == 0 || uchead.info > (64u << 20))
 		return(0);
 	FCEU_printf(" PRG ROM %d size: %d\n", z, (int)uchead.info);
-	if (malloced[z])
+	/* The same chip again replaces it. */
+	again = malloced[z] != NULL;
+	if (again) {
+		UNIF_PRGROMSize -= mallocedsizes[z];
 		free(malloced[z]);
+	}
 	t = uchead.info;
 	if (!(malloced[z] = (uint8_t*)FCEU_malloc(t)))
 		return(0);
@@ -348,8 +353,8 @@ static int LoadPRG(FCEUFILE *fp) {
 	}
 
 	UNIF_PRGROMSize += t;
-	prg_idx[prg_chip_count] = z;
-	prg_chip_count++;
+	if (!again)
+		prg_idx[prg_chip_count++] = z;
 
 	return(1);
 }
@@ -371,6 +376,9 @@ static int SetBoardName(FCEUFILE *fp) {
 		FCEU_PrintError(" MAPR chunk size %u out of range; ignoring.\n", (unsigned)uchead.info);
 		return 0;
 	}
+	if (boardname)
+		free(boardname);
+	sboardname = NULL;
 	if (!(boardname = (uint8_t*)FCEU_malloc(uchead.info + 1)))
 		return(0);
 	/* Short reads leave the rest as the zero from FCEU_malloc, so the
@@ -395,7 +403,7 @@ static int SetBoardName(FCEUFILE *fp) {
 }
 
 static int LoadCHR(FCEUFILE *fp) {
-	int z;
+	int z, again;
 	uint32_t t;
 	z = uchead.ID[3] - '0';
 	if (z < 0 || z > 15)
@@ -403,8 +411,11 @@ static int LoadCHR(FCEUFILE *fp) {
 	if (uchead.info == 0 || uchead.info > (64u << 20))
 		return(0);
 	FCEU_printf(" CHR ROM %d size: %d\n", z, (int)uchead.info);
-	if (malloced[16 + z])
+	again = malloced[16 + z] != NULL;
+	if (again) {
+		UNIF_CHRROMSize -= mallocedsizes[16 + z];
 		free(malloced[16 + z]);
+	}
 	t = uchead.info;
 	if (!(malloced[16 + z] = (uint8_t*)FCEU_malloc(t)))
 		return(0);
@@ -415,8 +426,8 @@ static int LoadCHR(FCEUFILE *fp) {
 	}
 
 	UNIF_CHRROMSize += t;
-	chr_idx[chr_chip_count] = z;
-	chr_chip_count++;
+	if (!again)
+		chr_idx[chr_chip_count++] = z;
 
 	return(1);
 }
@@ -773,7 +784,7 @@ static int InitializeBoard(void) {
 					SetupCartCHRMapping(0, UNIFchrrama, CHRRAMSize, 1);
 					AddExState(UNIFchrrama, CHRRAMSize, 0, "CHRR");
 				} else
-					return(-1);
+					return(0);
 			}
 			if (bmap[x].flags & BMCFLAG_FORCE4)
 				mirrortodo = 4;
@@ -815,6 +826,7 @@ static void UNIFGI(int h) {
 int UNIFLoad(const char *name, FCEUFILE *fp) {
 	struct md5_context md5;
 	uint64_t prg_size_bytes = 0, chr_size_bytes = 0;
+	uint32_t prg_chip;
 	int x = 0;
 
 	FCEU_fseek(fp, 0, SEEK_SET);
@@ -851,7 +863,8 @@ int UNIFLoad(const char *name, FCEUFILE *fp) {
 		VROM_size = (VROM_size >> 3) + ((VROM_size & 7) ? 1: 0);
 	}
 
-	UNIF_PRGROMSize = FixRomSize(UNIF_PRGROMSize, 2048);
+	prg_chip = FixRomSize(UNIF_PRGROMSize, 1);
+	UNIF_PRGROMSize = FixRomSize(UNIF_PRGROMSize, 0x4000);
 	if (UNIF_CHRROMSize)
 		UNIF_CHRROMSize = FixRomSize(UNIF_CHRROMSize, 8192);
 
@@ -867,6 +880,11 @@ int UNIFLoad(const char *name, FCEUFILE *fp) {
 			return 0;
 		}
 	}
+
+	/* What the chips leave open reads as open bus. */
+	memset(ROM, 0xFF, UNIF_PRGROMSize);
+	if (UNIF_CHRROMSize)
+		memset(VROM, 0xFF, UNIF_CHRROMSize);
 
 	/* combine multiple prg/chr blocks into single blocks and free memory used. */
 
@@ -887,6 +905,8 @@ int UNIFLoad(const char *name, FCEUFILE *fp) {
 			malloced[c] = 0;
 		}
 	}
+
+	RepeatChip(ROM, prg_chip, UNIF_PRGROMSize);
 
 	/* Note: Use raw size in bytes for checksums */
 

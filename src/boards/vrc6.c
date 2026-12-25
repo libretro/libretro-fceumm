@@ -177,12 +177,16 @@ static void VRC6Close(void) {
 	WRAM = NULL;
 }
 
-static void StateRestore(int version) {
+static void SoundRestore(int version) {
 	int x;
 	/* Low quality counts in finer steps. */
 	for (x = 0; x < 3; x++)
 		if (vcount[x] < 0 || (FSettings.soundq >= 1 && vcount[x] > (4096 << 1)))
 			vcount[x] = 0;
+}
+
+static void StateRestore(int version) {
+	SoundRestore(version);
 	/* It is kept below a scanline's length. */
 	if (CycleCount < 0 || CycleCount >= 341)
 		CycleCount = 0;
@@ -419,7 +423,10 @@ void Mapper26_Init(CartInfo *info) {
 }
 
 void NSFVRC6_Init(void) {
+	memset(vpsg1, 0, sizeof(vpsg1));
+	memset(vpsg2, 0, sizeof(vpsg2));
 	VRC6_ESI();
+	GameStateRestore = SoundRestore;
 	SetWriteHandler(0x8000, 0xbfff, VRC6SW);
 	AddExState(&SStateRegs, ~0, 0, 0);
 }

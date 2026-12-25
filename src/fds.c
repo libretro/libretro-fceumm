@@ -810,8 +810,6 @@ int FDSLoad(const char *name, FCEUFILE *fp) {
 void FDSClose(void) {
 	uint32_t x;
 
-	if (!DiskWritten) return;
-
 	for (x = 0; x < TotalSides; x++)
 		if (diskdatao[x]) {
 			free(diskdatao[x]);

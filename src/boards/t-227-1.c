@@ -24,6 +24,7 @@
 #include "mmc3.h"
 
 static uint8_t reset_flag = 0x07;
+static uint8_t last;	/* 1 if $A000's bank was the last one set */
 
 static void BMCT2271CW(uint32_t A, uint8_t V) {
 	uint32_t va = V;
@@ -39,6 +40,8 @@ static void BMCT2271CW(uint32_t A, uint8_t V) {
 
 static void BMCT2271PW(uint32_t A, uint8_t V) {
 	uint32_t va = V & 0x3F;
+	if (A < 0xC000)
+		last = (A >> 13) & 1;
 	if (EXPREGS[0] & 0x20) {
 		va &= 0x1F;
 		va |= 0x40;
@@ -61,6 +64,14 @@ static void BMCT2271PW(uint32_t A, uint8_t V) {
 	case 0x01:
 	case 0x03: if (A < 0xC000) setprg32(0x8000, va >> 2); break;
 	}
+}
+
+/* In all but the first mode one register's bank covers the others'. */
+static void BMCT2271Restore(int version) {
+	uint8_t l = last;
+	GenMMC3Restore(version);
+	if (!l)
+		BMCT2271PW(0x8000, MMC3_cmd & 0x40 ? 0xFE : DRegBuf[6]);
 }
 
 static DECLFW(BMCT2271LoWrite) {
@@ -96,5 +107,7 @@ void BMCT2271_Init(CartInfo *info) {
 	cwrap = BMCT2271CW;
 	info->Power = BMCT2271Power;
 	info->Reset = BMCT2271Reset;
+	GameStateRestore = BMCT2271Restore;
 	AddExState(EXPREGS, 1, 0, "EXPR");
+	AddExState(&last, 1, 0, "LAST");
 }

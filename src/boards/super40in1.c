@@ -73,6 +73,7 @@ static DECLFW(LatchWrite) {
 }
 
 static void MBMCWSPower(void) {
+	FCEUSS_ClearRegs(StateRegs);
 	dipSwitch =0;
 	Sync();
 	SetReadHandler(0x8000, 0xFFFF, BMCWSRead);

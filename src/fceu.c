@@ -352,6 +352,8 @@ void FCEUI_Emulate(uint8_t **pXBuf, int32_t **SoundBuf, int32_t *SoundBufSize, i
 	r = FCEUPPU_Loop(skip);
 
 	ssize = FlushEmulateSound();
+	if (GameInfo->type == GIT_NSF)
+		DrawNSF(XBuf);
 
 	timestampbase += timestamp;
 

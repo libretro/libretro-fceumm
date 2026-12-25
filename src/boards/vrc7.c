@@ -22,6 +22,7 @@
 #include "emu2413.h"
 
 static int32_t dwave = 0;
+static uint8_t playing;
 static OPLL *VRC7Sound = NULL;
 static uint8_t vrc7idx, preg[3], creg[8], mirr;
 static uint8_t IRQLatch, IRQa, IRQd;
@@ -103,9 +104,17 @@ static void VRC7SKill(void) {
 	VRC7Sound = NULL;
 }
 
+/* The chip is silent until it is first written to. */
+static void VRC7Start(int start) {
+	playing = start;
+	GameExpSound.Fill = start ? UpdateOPL : NULL;
+	GameExpSound.NeoFill = start ? UpdateOPLNEO : NULL;
+}
+
 static void VRC7_ESI(void) {
 	GameExpSound.RChange = VRC7SC;
 	GameExpSound.Kill = VRC7SKill;
+	VRC7Start(0);
 	VRC7Sound = OPLL_new(3579545, FSettings.SndRate ? FSettings.SndRate : 44100);
 	OPLL_reset(VRC7Sound);
 	OPLL_reset(VRC7Sound);
@@ -133,8 +142,8 @@ static void Sync(void) {
 static DECLFW(VRC7SW) {
 	if (FSettings.SndRate) {
 		OPLL_writeReg(VRC7Sound, vrc7idx, V);
-		GameExpSound.Fill = UpdateOPL;
-		GameExpSound.NeoFill = UpdateOPLNEO;
+		if (!playing)
+			VRC7Start(1);
 	}
 }
 
@@ -203,13 +212,7 @@ static void VRC7IRQHook(int a) {
 #define NO_OLD_SLOTS   0xFFFFFFFFu	/* no slot begins with this */
 static uint32_t oldSlots[12][OLD_SLOT_WORDS];
 
-static void StateRestore(int version) {
-	/* It is kept below a scanline's length. */
-	if (CycleCount < 0 || CycleCount >= 341)
-		CycleCount = 0;
-	IRQCount &= 0xFF;
-	Sync();
-
+static void SoundRestore(int version) {
 	if (oldSlots[0][0] != NO_OLD_SLOTS) {
 		int i;
 		for (i = 0; i < 12; i++) {
@@ -220,26 +223,15 @@ static void StateRestore(int version) {
 		oldSlots[0][0] = NO_OLD_SLOTS;
 	}
 
+	/* A state without it leaves this as it is. */
+	VRC7Start(playing != 0);
+
 	/* Bounds what was loaded, and works out what follows from it. */
 	OPLL_forceRefresh(VRC7Sound);
 }
 
-void Mapper85_Init(CartInfo *info) {
-	info->Power = VRC7Power;
-	info->Close = VRC7Close;
-	MapIRQHook = VRC7IRQHook;
-	WRAMSIZE = 8192;
-	WRAM = (uint8_t*)FCEU_gmalloc(WRAMSIZE);
-	SetupCartPRGMapping(0x10, WRAM, WRAMSIZE, 1);
-	AddExState(WRAM, WRAMSIZE, 0, "WRAM");
-	if (info->battery) {
-		info->SaveGame[0] = WRAM;
-		info->SaveGameLen[0] = WRAMSIZE;
-	}
-	GameStateRestore = StateRestore;
-	VRC7_ESI();
-	AddExState(&StateRegs, ~0, 0, 0);
-
+static void SoundStateAdd(void) {
+	AddExState(&playing, 1, 0, "PLAY");
 	/* Sound states: all 32-bit words but for the registers. */
 #define WORDS (FCEUSTATE_RLSB_ARRAY(4) | FCEUSTATE_WAS_RAW)
 	AddExState(&VRC7Sound->adr, sizeof(VRC7Sound->adr) | WORDS, 0, "ADDR");
@@ -267,8 +259,44 @@ void Mapper85_Init(CartInfo *info) {
 #undef WORDS
 }
 
+static void StateRestore(int version) {
+	/* It is kept below a scanline's length. */
+	if (CycleCount < 0 || CycleCount >= 341)
+		CycleCount = 0;
+	IRQCount &= 0xFF;
+	Sync();
+	SoundRestore(version);
+}
+
+void Mapper85_Init(CartInfo *info) {
+	info->Power = VRC7Power;
+	info->Close = VRC7Close;
+	MapIRQHook = VRC7IRQHook;
+	WRAMSIZE = 8192;
+	WRAM = (uint8_t*)FCEU_gmalloc(WRAMSIZE);
+	SetupCartPRGMapping(0x10, WRAM, WRAMSIZE, 1);
+	AddExState(WRAM, WRAMSIZE, 0, "WRAM");
+	if (info->battery) {
+		info->SaveGame[0] = WRAM;
+		info->SaveGameLen[0] = WRAMSIZE;
+	}
+	GameStateRestore = StateRestore;
+	VRC7_ESI();
+	AddExState(&StateRegs, ~0, 0, 0);
+
+	SoundStateAdd();
+}
+
 void NSFVRC7_Init(void) {
 	SetWriteHandler(0x9010, 0x901F, VRC7Write);
 	SetWriteHandler(0x9030, 0x903F, VRC7Write);
-	VRC7_ESI();
+	vrc7idx = 0;
+	/* Also run by a reset: the state is saved from where it is. */
+	if (VRC7Sound)
+		OPLL_reset(VRC7Sound);
+	else
+		VRC7_ESI();
+	GameStateRestore = SoundRestore;
+	AddExState(&vrc7idx, 1, 0, "VRCI");
+	SoundStateAdd();
 }

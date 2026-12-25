@@ -125,6 +125,7 @@ static void StateRestore(int version)
 
 void Mapper164_Init (CartInfo *info)
 {
+   memset(eeprom_data, 0, sizeof(eeprom_data));
    info->Power   = power;
    info->Reset   = reset;
    info->Close   = close;

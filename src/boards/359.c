@@ -142,6 +142,7 @@ static DECLFW(M359WriteEx) {
 }
 
 static void M359Power(void) {
+	FCEUSS_ClearRegs(StateRegs);
 	FDSSoundPower();
 	Sync();
 	SetReadHandler(0x6000, 0xFFFF, CartBR);

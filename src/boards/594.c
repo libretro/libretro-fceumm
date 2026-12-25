@@ -118,6 +118,8 @@ static void mapperSound_init (void) {
 }
 
 static void stateRestore (int version) {
+	/* A part of a sample, in low quality. */
+	if (soundOffset < 0 || soundOffset > 0xF) soundOffset = 0;
 	MSM6585_restore(&adpcm);
 	MMC3_restore(version);
 }
@@ -133,6 +135,9 @@ void Mapper594_Init (CartInfo *info) {
 	info->Reset = reset;
 	info->Close = close;
 	GameStateRestore = stateRestore;
+	memset(&adpcm, 0, sizeof(adpcm));
+	soundOffset = 0;
 	mapperSound_init();
 	AddExState(reg, 4, 0, "EXPR");
+	AddExState(&soundOffset, 4 | FCEUSTATE_RLSB, 0, "SOFS");
 }

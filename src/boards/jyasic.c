@@ -68,6 +68,7 @@ static SFORMAT JYASIC_stateRegs[] = {
 	{ &nt[3],        2 | FCEUSTATE_RLSB, "NMS3" },
 	{ &dipSwitch,    1,                  "TEKR" },
 	{ &adder,        1,                  "ADDE" },
+	{ &lastPPUAddress, 4 | FCEUSTATE_RLSB, "LPPA" },
 	{ 0 }
 };
 
@@ -108,9 +109,8 @@ static void syncPRG (int AND, int OR)
    }
 	if (mode[0] &0x80) /* Map ROM */
 		setprg8 (0x6000, prg6000 &AND |OR);
-	else
-      if (WRAMSIZE)   /* Otherwise map WRAM if it exists */
-         setprg8r(0x10, 0x6000, 0);
+	else            /* Otherwise map WRAM, or nothing if there is none */
+		setprg8r(0x10, 0x6000, 0);
 }
 
 static void syncCHR (int AND, int OR)
@@ -164,7 +164,7 @@ static void syncNT (int AND, int OR)
             /* Then replace with ROM nametables if such are generally enabled */
             int vromHere =(nt[ntBank] &0x80) ^(mode[2] &0x80) |(mode[0] &0x40);
             /* ROM nametables are used either when globally enabled via D000.6 or per-bank via B00x.7 vs. D002.7 */
-            if (vromHere)
+            if (vromHere && CHRptr[0])
                setntamem(CHRptr[0] +0x400*((nt[ntBank] &AND | OR) & CHRmask1[0]), 0, ntBank);
          }
       }
@@ -394,6 +394,7 @@ static void JYASIC_power(void)
 {
    unsigned int i;
 
+   SetWriteHandler(0x8000, 0xFFFF, NULL);         /* Mapper 394 has another chip's there */
    SetWriteHandler(0x5000, 0x5FFF, writeALU);
    SetWriteHandler(0x6000, 0x7fff, CartBW);
    SetWriteHandler(0x8000, 0x87FF, writePRG);     /* 8800-8FFF ignored */
@@ -462,6 +463,7 @@ static void JYASIC_init (CartInfo *info)
    {
       WRAM = (uint8_t*)FCEU_gmalloc(WRAMSIZE);
       SetupCartPRGMapping(0x10, WRAM, WRAMSIZE, 1);
+      AddExState(WRAM, WRAMSIZE, 0, "WRAM");
       FCEU_CheatAddRAM((WRAMSIZE >> 10) < 8 ? (WRAMSIZE >> 10) : 8, 0x6000, WRAM);
    }
 }
@@ -731,7 +733,7 @@ static DECLFW(Mapper394_Write)
 			GenMMC3Power();
 		}
 	}
-	else
+	if (A !=1 || !((oldMode ^V) &0x10))
 	{
 		if (HSK007Reg[1] &0x10)
 			sync();
@@ -749,6 +751,7 @@ static void Mapper394_restore (int version)
 	JYASIC_restoreWriteHandlers();
 	if (HSK007Reg[1] &0x10)
 	{		
+		SetWriteHandler(0x8000, 0xFFFF, NULL);
 		SetWriteHandler(0x5000, 0x5FFF, writeALU);
 		SetWriteHandler(0x6000, 0x7fff, CartBW);
 		SetWriteHandler(0x8000, 0x87FF, writePRG);     /* 8800-8FFF ignored */
@@ -797,6 +800,7 @@ void Mapper394_Init(CartInfo *info)
 	cwrap =Mapper394_CWrap;
 	info->Reset = Mapper394_power;
 	info->Power = Mapper394_power;
+	info->Close = JYASIC_close;
 	AddExState(HSK007Reg, 4, 0, "HSK ");
 	GameStateRestore = Mapper394_restore;
 }

@@ -52,6 +52,7 @@ static void power (void) {
 }
 
 void UNLT230_Init (CartInfo *info) {
+	memset(eeprom_data, 0, sizeof(eeprom_data));
 	VRC4_init(info, sync, 0x04, 0x08, 1, NULL, NULL, NULL, NULL, NULL);
 	if (info->PRGRamSaveSize) {
 		info->Power =power;

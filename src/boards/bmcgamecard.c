@@ -61,6 +61,7 @@ static DECLFW(BMCCTC12IN1WriteC) {
 }
 
 static void BMCCTC12IN1Power(void) {
+	FCEUSS_ClearRegs(StateRegs);
 	Sync();
 	SetReadHandler(0x6000, 0xFFFF, CartBR);
 	SetWriteHandler(0x8000, 0xBFFF, BMCCTC12IN1Write8);

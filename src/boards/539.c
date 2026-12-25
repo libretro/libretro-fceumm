@@ -99,6 +99,7 @@ static void StateRestore(int version) {
 }
 
 void Mapper539_Init(CartInfo *info) {
+	memset(WRAM, 0, sizeof(WRAM));
 	info->Power = M539Power;
 	GameStateRestore = StateRestore;
 	AddExState(WRAM, 8192, 0, "WRAM");

@@ -140,6 +140,13 @@ void SetupCartCHRMapping(int chip, uint8_t *p, uint32_t size, int ram) {
 	CHRram[chip] = ram;
 }
 
+/* A chip smaller than what is mapped of it repeats: fills 'size' bytes
+ * with the first 'chip', a power of two. */
+void RepeatChip(uint8_t *p, uint32_t chip, uint32_t size) {
+	for (; chip < size; chip <<= 1)
+		memcpy(p + chip, p, chip);
+}
+
 DECLFR(CartBR) {
 	return Page[A >> 11][A];
 }
@@ -207,7 +214,7 @@ void FASTAPASS(3) setprg8r(int r, uint32_t A, uint32_t V) {
 		uint32_t VA = V << 2;
 		int x;
 		for (x = 0; x < 4; x++)
-			setpageptr(2, A + (x << 11), PRGptr[r] ? (&PRGptr[r][((VA + x) & PRGmask2[r]) << 11]) : 0, PRGram[r]);
+			setpageptr(2, A + (x << 11), PRGptr[r] && PRGsize[r] >= 2048 ? (&PRGptr[r][((VA + x) & PRGmask2[r]) << 11]) : 0, PRGram[r]);
 	}
 }
 
@@ -224,7 +231,7 @@ void FASTAPASS(3) setprg16r(int r, uint32_t A, uint32_t V) {
 		int x;
 
 		for (x = 0; x < 8; x++)
-			setpageptr(2, A + (x << 11), PRGptr[r] ? (&PRGptr[r][((VA + x) & PRGmask2[r]) << 11]) : 0, PRGram[r]);
+			setpageptr(2, A + (x << 11), PRGptr[r] && PRGsize[r] >= 2048 ? (&PRGptr[r][((VA + x) & PRGmask2[r]) << 11]) : 0, PRGram[r]);
 	}
 }
 
@@ -241,7 +248,7 @@ void FASTAPASS(3) setprg32r(int r, uint32_t A, uint32_t V) {
 		int x;
 
 		for (x = 0; x < 16; x++)
-			setpageptr(2, A + (x << 11), PRGptr[r] ? (&PRGptr[r][((VA + x) & PRGmask2[r]) << 11]) : 0, PRGram[r]);
+			setpageptr(2, A + (x << 11), PRGptr[r] && PRGsize[r] >= 2048 ? (&PRGptr[r][((VA + x) & PRGmask2[r]) << 11]) : 0, PRGram[r]);
 	}
 }
 

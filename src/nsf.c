@@ -29,6 +29,7 @@
 #include "fceu.h"
 #include "video.h"
 #include "sound.h"
+#include "state.h"
 #include "nsf.h"
 #include "general.h"
 #include "fceu-memory.h"
@@ -43,7 +44,7 @@
 #endif
 
 static uint8_t SongReload;
-static int CurrentSong;
+static uint8_t CurrentSong;
 
 static DECLFW(NSF_write);
 static DECLFR(NSF_read);
@@ -80,8 +81,13 @@ static DECLFR(NSFROMRead) {
 	return (NSFROM - 0x3800)[A];
 }
 
-static int doreset = 0;
-static int NSFNMIFlags;
+static uint8_t doreset = 0;
+static uint8_t NSFNMIFlags;
+static uint8_t NSFBanks[8];		/* at $8000 to $F000 */
+static uint8_t special = 0;		/* which display */
+static uint16_t turn = 0;		/* and how far it has turned */
+static uint8_t last = 0;		/* the buttons held */
+static void (*ChipRestore)(int version);
 static uint8_t *NSFDATA = 0;
 static int NSFMaxBank;
 
@@ -92,6 +98,18 @@ static uint16_t InitAddr;
 static uint16_t LoadAddr;
 
 static NSF_HEADER NSFHeader;
+
+static SFORMAT NSFStateRegs[] = {
+	{ &SongReload, 1, "RELD" },
+	{ &CurrentSong, 1, "SONG" },
+	{ &doreset, 1, "DRST" },
+	{ &NSFNMIFlags, 1, "NMIF" },
+	{ NSFBanks, 8, "BANK" },
+	{ &special, 1, "VISM" },
+	{ &turn, 2 | FCEUSTATE_RLSB, "TURN" },
+	{ &last, 1, "BTNS" },
+	{ 0 }
+};
 
 void NSFMMC5_Close(void);
 static uint8_t *ExWRAM = 0;
@@ -105,19 +123,11 @@ static void NSFGI(int h) {
 		if (ExWRAM) {
 			free(ExWRAM); ExWRAM = 0;
 		}
-		if (NSFHeader.SoundChip & 1) {
-/*   NSFVRC6_Init(); */
-		} else if (NSFHeader.SoundChip & 2) {
-/*   NSFVRC7_Init(); */
-		} else if (NSFHeader.SoundChip & 4) {
-/*   FDSSoundReset(); */
-		} else if (NSFHeader.SoundChip & 8) {
+		if (NSFHeader.SoundChip & 8)
 			NSFMMC5_Close();
-		} else if (NSFHeader.SoundChip & 0x10) {
-/*   NSFN106_Init(); */
-		} else if (NSFHeader.SoundChip & 0x20) {
-/*   NSFAY_Init(); */
-		}
+		if (GameExpSound.Kill)
+			GameExpSound.Kill();
+		GameExpSound.Kill = NULL;
 		break;
 	case GI_RESETM2:
 	case GI_POWER: NSF_init(); break;
@@ -130,8 +140,24 @@ static INLINE void BANKSET(uint32_t A, uint32_t bank) {
 	bank &= NSFMaxBank;
 	if (NSFHeader.SoundChip & 4)
 		memcpy(ExWRAM + (A - 0x6000), NSFDATA + (bank << 12), 4096);
-	else
+	else {
 		setprg4(A, bank);
+		if (A >= 0x8000)
+			NSFBanks[(A - 0x8000) >> 12] = bank;
+	}
+}
+
+static void NSFStateRestore(int version) {
+	int x;
+	/* With the disk system's chip the banks are copied into its RAM. */
+	if (BSon && !(NSFHeader.SoundChip & 4))
+		for (x = 0; x < 8; x++)
+			BANKSET(0x8000 + x * 4096, NSFBanks[x]);
+	if (special > 2)
+		special = 0;
+	turn &= 511;
+	if (ChipRestore)
+		ChipRestore(version);
 }
 
 int NSFLoad(FCEUFILE *fp) {
@@ -220,8 +246,6 @@ int NSFLoad(FCEUFILE *fp) {
 	else if (NSFHeader.VideoSystem == 1)
 		GameInfo->vidsys = GIV_PAL;
 
-	GameInterface = NSFGI;
-
 	FCEU_printf("NSF Loaded.  File information:\n\n");
 	FCEU_printf(" Name:       %s\n Artist:     %s\n Copyright:  %s\n\n", NSFHeader.SongName, NSFHeader.Artist, NSFHeader.Copyright);
 	if (NSFHeader.SoundChip) {
@@ -244,8 +268,20 @@ int NSFLoad(FCEUFILE *fp) {
 		ExWRAM = FCEU_gmalloc(32768 + 8192);
 	else
 		ExWRAM = FCEU_gmalloc(8192);
-	if (!ExWRAM)
+	if (!ExWRAM) {
+		free(NSFDATA);
+		NSFDATA = 0;
 		return 0;
+	}
+
+	GameInterface = NSFGI;
+	special = last = 0;
+	turn = 0;
+	ResetExState(0, 0);
+	AddExState(NSFStateRegs, ~0, 0, 0);
+	AddExState(ExWRAM, (NSFHeader.SoundChip & 4) ? 32768 + 8192 : 8192, 0, "WRAM");
+	if (NSFHeader.SoundChip & 4)
+		FDSSoundStateAdd();
 	return 1;
 }
 
@@ -272,6 +308,7 @@ void NSF_init(void) {
 	doreset = 1;
 
 	ResetCartMapping();
+	SetupCartMirroring(0, 0, 0);
 	if (NSFHeader.SoundChip & 4) {
 		SetupCartPRGMapping(0, ExWRAM, 32768 + 8192, 1);
 		setprg32(0x6000, 0);
@@ -315,6 +352,7 @@ void NSF_init(void) {
 	SetReadHandler(0x3ff0, 0x3fff, NSF_read);
 
 
+	GameStateRestore = NULL;
 	if (NSFHeader.SoundChip & 1) {
 		NSFVRC6_Init();
 	} else if (NSFHeader.SoundChip & 2) {
@@ -328,6 +366,9 @@ void NSF_init(void) {
 	} else if (NSFHeader.SoundChip & 0x20) {
 		NSFAY_Init();
 	}
+	/* A chip leaves what bounds its state here. */
+	ChipRestore = GameStateRestore;
+	GameStateRestore = NSFStateRestore;
 	CurrentSong = NSFHeader.StartingSong;
 	SongReload = 0xFF;
 	NSFNMIFlags = 0;
@@ -395,8 +436,6 @@ static DECLFR(NSF_read) {
 
 uint8_t FCEU_GetJoyJoy(void);
 
-static int special = 0;
-
 void DrawNSF(uint8_t *XBuf) {
 	char snbuf[16];
 	int x;
@@ -430,14 +469,14 @@ void DrawNSF(uint8_t *XBuf) {
 				uint32_t xp, yp;
 
 				r = (Bufpl[(x * l) >> 8] * mul) >> 14;
-				xp = 128 + r*cos(x*M_PI*2 / 256);
-				yp = 120 + r*sin(x*M_PI*2 / 256);
+				xp = (int)(128 + r*cos(x*M_PI*2 / 256));
+				yp = (int)(120 + r*sin(x*M_PI*2 / 256));
 				xp &= 255;
 				yp %= 240;
 				XBuf[xp + yp * 256] = 3;
 			}
 		} else if (special == 2) {
-			static double theta = 0;
+			const double theta = turn * (M_PI / 256);
 			if (FSettings.SoundVolume)
 				mul = 8192 * 240 / (16384 * FSettings.SoundVolume / 50);
 			for (x = 0; x < 128; x++) {
@@ -451,8 +490,8 @@ void DrawNSF(uint8_t *XBuf) {
 				r = sqrt(xc * xc + yc * yc);
 
 				t += theta;
-				m = 128 + r*cos(t);
-				n = 120 + r*sin(t);
+				m = (int)(128 + r*cos(t));
+				n = (int)(120 + r*sin(t));
 
 				if (m < 256 && n < 240)
 					XBuf[m + n * 256] = 3;
@@ -468,13 +507,13 @@ void DrawNSF(uint8_t *XBuf) {
 				r = sqrt(xc * xc + yc * yc);
 
 				t += theta;
-				m = 128 + r*cos(t);
-				n = 120 + r*sin(t);
+				m = (int)(128 + r*cos(t));
+				n = (int)(120 + r*sin(t));
 
 				if (m < 256 && n < 240)
 					XBuf[m + n * 256] = 3;
 			}
-			theta += (double)M_PI / 256;
+			turn = (turn + 1) & 511;
 		}
 	}
 
@@ -491,7 +530,6 @@ void DrawNSF(uint8_t *XBuf) {
 	DrawTextTrans(XBuf + 82 * 256 + 4 + (((31 - strlen(snbuf)) << 2)), 256, (uint8_t*)snbuf, 6);
 
 	{
-		static uint8_t last = 0;
 		uint8_t tmp;
 		tmp = FCEU_GetJoyJoy();
 		if ((tmp & JOY_RIGHT) && !(last & JOY_RIGHT)) {
@@ -505,12 +543,13 @@ void DrawNSF(uint8_t *XBuf) {
 				SongReload = 0xFF;
 			}
 		} else if ((tmp & JOY_UP) && !(last & JOY_UP)) {
-			CurrentSong += 10;
-			if (CurrentSong > NSFHeader.TotalSongs) CurrentSong = NSFHeader.TotalSongs;
+			if (NSFHeader.TotalSongs > 10 && CurrentSong < NSFHeader.TotalSongs - 10)
+				CurrentSong += 10;
+			else
+				CurrentSong = NSFHeader.TotalSongs;
 			SongReload = 0xFF;
 		} else if ((tmp & JOY_DOWN) && !(last & JOY_DOWN)) {
-			CurrentSong -= 10;
-			if (CurrentSong < 1) CurrentSong = 1;
+			CurrentSong = CurrentSong > 11 ? CurrentSong - 10 : 1;
 			SongReload = 0xFF;
 		} else if ((tmp & JOY_START) && !(last & JOY_START))
 			SongReload = 0xFF;
@@ -531,9 +570,10 @@ void FCEUI_NSFSetVis(int mode) {
 }
 
 int FCEUI_NSFChange(int amount) {
-	CurrentSong += amount;
-	if (CurrentSong < 1) CurrentSong = 1;
-	else if (CurrentSong > NSFHeader.TotalSongs) CurrentSong = NSFHeader.TotalSongs;
+	amount += CurrentSong;
+	if (amount > NSFHeader.TotalSongs) amount = NSFHeader.TotalSongs;
+	if (amount < 1) amount = 1;
+	CurrentSong = amount;
 	SongReload = 0xFF;
 
 	return(CurrentSong);

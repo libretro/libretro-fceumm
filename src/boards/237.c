@@ -66,6 +66,7 @@ static DECLFR(M237Read) {
 }
 
 static void M237Power(void) {
+	FCEUSS_ClearRegs(StateRegs);
 	Sync();
 	SetReadHandler (0x8000, 0xFFFF, M237Read);
 	SetWriteHandler(0x8000, 0xFFFF, M237Write);

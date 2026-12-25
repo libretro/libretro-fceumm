@@ -228,6 +228,8 @@ static void M111Close(void) {
 
 static void StateRestore(int version) {
 	Sync();
+	if (flash)
+		SetReadHandler(0x8000, 0xFFFF, flash_id ? M111FlashID : CartBR);
 }
 
 void Mapper111_Init(CartInfo* info) {

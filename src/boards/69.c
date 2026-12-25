@@ -323,7 +323,7 @@ static void M69IRQHook(int a) {
 	}
 }
 
-static void StateRestore(int version) {
+static void SoundRestore(int version) {
 	int x;
 	if (sndcmd >= 14) sndcmd = 0;	/* sreg[] has 14 entries */
 	for (x = 0; x < 3; x++) {
@@ -332,6 +332,10 @@ static void StateRestore(int version) {
 		if (vcount[x] < 0 || (FSettings.soundq >= 1 && vcount[x] > (4096 << 4)))
 			vcount[x] = 0;
 	}
+}
+
+static void StateRestore(int version) {
+	SoundRestore(version);
 	Sync();
 }
 
@@ -355,6 +359,8 @@ void Mapper69_Init(CartInfo *info) {
 
 void NSFAY_Init(void) {
 	sndcmd = 0;
+	memset(sreg, 0, sizeof(sreg));
+	GameStateRestore = SoundRestore;
 	SetWriteHandler(0xC000, 0xDFFF, M69SWrite0);
 	SetWriteHandler(0xE000, 0xFFFF, M69SWrite1);
 	Mapper69_ESI();

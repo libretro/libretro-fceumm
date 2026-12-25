@@ -297,6 +297,7 @@ void GenMMC3_Init(CartInfo *info, int prg, int chr, int wram, int battery) {
 	pwrap = GENPWRAP;
 	cwrap = GENCWRAP;
 	mwrap = GENMWRAP;
+	memset(EXPREGS, 0, sizeof(EXPREGS));
 
 	WRAMSIZE = wram << 10;
 

@@ -44,13 +44,22 @@ static DECLFR(readPad) {
 	return EXPREGS[1] &0x01? X.DB: CartBR(A);
 }
 
+static void BMCGN26SetRead(void) {
+	SetReadHandler(0x8000, 0xFFFF, EXPREGS[0] &0x08? readPad: CartBR);
+}
+
 static DECLFW(BMCGN26Write) {
 	if (A001B &0x80 && ~A001B &0x40) {
 		EXPREGS[0] = A;
 		FixMMC3PRG(MMC3_cmd);
 		FixMMC3CHR(MMC3_cmd);
-		SetReadHandler(0x8000, 0xFFFF, EXPREGS[0] &0x08? readPad: CartBR);
+		BMCGN26SetRead();
 	}
+}
+
+static void BMCGN26Restore(int version) {
+	GenMMC3Restore(version);
+	BMCGN26SetRead();
 }
 
 static void BMCGN26Reset(void) {
@@ -71,5 +80,6 @@ void BMCGN26_Init(CartInfo *info) {
 	cwrap = BMCGN26CW;
 	info->Power = BMCGN26Power;
 	info->Reset = BMCGN26Reset;
+	GameStateRestore = BMCGN26Restore;
 	AddExState(EXPREGS, 2, 0, "EXPR");
 }

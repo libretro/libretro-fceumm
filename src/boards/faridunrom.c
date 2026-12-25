@@ -48,6 +48,7 @@ static DECLFW(FARIDUNROMWrite) {
 }
 
 static void FARIDUNROMPower(void) {
+	FCEUSS_ClearRegs(StateRegs);
 	Sync();
 	SetReadHandler(0x8000, 0xFFFF, CartBR);
 	SetWriteHandler(0x8000, 0xFFFF, FARIDUNROMWrite);

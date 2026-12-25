@@ -475,7 +475,29 @@ typedef struct {
 
 static MMC5APU MMC5Sound;
 
-static void MMC5_StateRestore(int version) {
+static SFORMAT MMC5_SoundRegs[] = {
+	{ &MMC5Sound.wl[0], 2 | FCEUSTATE_RLSB, "SDW0" },
+	{ &MMC5Sound.wl[1], 2 | FCEUSTATE_RLSB, "SDW1" },
+	{ &MMC5Sound.env[0], 1, "SEV1" },
+	{ &MMC5Sound.env[1], 1, "SEV2" },
+	{ &MMC5Sound.enable, 1, "SDEN" },
+	{ &MMC5Sound.running, 1, "SDRU" },
+	{ &MMC5Sound.raw, 1, "SDRW" },
+	{ &MMC5Sound.rawcontrol, 1, "SDRC" },
+
+	/* zero 17-apr-2013 - added */
+	{ &MMC5Sound.dcount[0], 4 | FCEUSTATE_RLSB, "DCT0" },
+	{ &MMC5Sound.dcount[1], 4 | FCEUSTATE_RLSB, "DCT1" },
+	{ &MMC5Sound.BC[0], 4 | FCEUSTATE_RLSB, "BC00" },
+	{ &MMC5Sound.BC[1], 4 | FCEUSTATE_RLSB, "BC01" },
+	{ &MMC5Sound.BC[2], 4 | FCEUSTATE_RLSB, "BC02" },
+	{ &MMC5Sound.vcount[0], 4 | FCEUSTATE_RLSB, "VCT0" },
+	{ &MMC5Sound.vcount[1], 4 | FCEUSTATE_RLSB, "VCT1" },
+
+	{ 0 }
+};
+
+static void MMC5_SoundRestore(int version) {
 	int x;
 	for (x = 0; x < 2; x++) {
 		MMC5Sound.wl[x] &= 0x7FF;
@@ -483,6 +505,10 @@ static void MMC5_StateRestore(int version) {
 		if (MMC5Sound.vcount[x] < 0 || (FSettings.soundq >= 1 && MMC5Sound.vcount[x] > (2048 << 1)))
 			MMC5Sound.vcount[x] = 0;
 	}
+}
+
+static void MMC5_StateRestore(int version) {
+	MMC5_SoundRestore(version);
 	MMC5Synco();
 }
 
@@ -661,8 +687,16 @@ static void Mapper5_ESI(void) {
 void NSFMMC5_Init(void) {
 	memset(&MMC5Sound, 0, sizeof(MMC5Sound));
 	mul[0] = mul[1] = 0;
-	ExRAM = (uint8_t*)FCEU_gmalloc(1024);
+	/* Also run by a reset. */
+	if (!ExRAM)
+		ExRAM = (uint8_t*)FCEU_gmalloc(1024);
+	memset(ExRAM, 0, 1024);
 	Mapper5_ESI();
+	GameStateRestore = MMC5_SoundRestore;
+	AddExState(ExRAM, 1024, 0, "ERAM");
+	AddExState(&mul[0], 1, 0, "MUL1");
+	AddExState(&mul[1], 1, 0, "MUL2");
+	AddExState(MMC5_SoundRegs, ~0, 0, 0);
 	SetWriteHandler(0x5c00, 0x5fef, MMC5_ExRAMWr);
 	SetReadHandler(0x5c00, 0x5fef, MMC5_ExRAMRd);
 	MMC5HackCHRMode = 2;
@@ -785,24 +819,6 @@ static SFORMAT MMC5_StateRegs[] = {
 	{ &MMC5MemIn[3], 1, "MMI4" },
 	{ &MMC5MemIn[4], 1, "MMI5" },
 
-	{ &MMC5Sound.wl[0], 2 | FCEUSTATE_RLSB, "SDW0" },
-	{ &MMC5Sound.wl[1], 2 | FCEUSTATE_RLSB, "SDW1" },
-	{ &MMC5Sound.env[0], 1, "SEV1" },
-	{ &MMC5Sound.env[1], 1, "SEV2" },
-	{ &MMC5Sound.enable, 1, "SDEN" },
-	{ &MMC5Sound.running, 1, "SDRU" },
-	{ &MMC5Sound.raw, 1, "SDRW" },
-	{ &MMC5Sound.rawcontrol, 1, "SDRC" },
-
-	/* zero 17-apr-2013 - added */
-	{ &MMC5Sound.dcount[0], 4 | FCEUSTATE_RLSB, "DCT0" },
-	{ &MMC5Sound.dcount[1], 4 | FCEUSTATE_RLSB, "DCT1" },
-	{ &MMC5Sound.BC[0], 4 | FCEUSTATE_RLSB, "BC00" },
-	{ &MMC5Sound.BC[1], 4 | FCEUSTATE_RLSB, "BC01" },
-	{ &MMC5Sound.BC[2], 4 | FCEUSTATE_RLSB, "BC02" },
-	{ &MMC5Sound.vcount[0], 4 | FCEUSTATE_RLSB, "VCT0" },
-	{ &MMC5Sound.vcount[1], 4 | FCEUSTATE_RLSB, "VCT1" },
-
 	{ 0 }
 };
 
@@ -822,6 +838,7 @@ static void GenMMC5_Init(CartInfo *info, int wsize, int battery) {
 	AddExState(&MMC5HackSPPage, 1, 0, "SPLP");
 	AddExState(&MMC50x5130, 1, 0, "5130");
 	AddExState(MMC5_StateRegs, ~0, 0, 0);
+	AddExState(MMC5_SoundRegs, ~0, 0, 0);
 
 	MMC5WRAMsize = wsize ? (wsize / 8) : 0;
 	BuildWRAMSizeTable();

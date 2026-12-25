@@ -129,6 +129,7 @@ static void FP_FASTAPASS(1) UNLSMB2JIRQHook(int a) {
 }
 
 static void UNLKS7032Power(void) {
+	FCEUSS_ClearRegs(StateRegsKS7032);
 	Sync();
 	SetReadHandler(0x6000, 0x7FFF, CartBR);
 	SetReadHandler(0x8000, 0xFFFF, CartBR);

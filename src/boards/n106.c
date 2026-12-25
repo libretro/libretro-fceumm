@@ -381,7 +381,7 @@ static void DoNamcoSound(int32_t *WaveBuf, int Count) {
 	}
 }
 
-static void SoundRestore(void) {
+static void SoundRestore(int version) {
 	int x;
 	for (x = 0x40; x < 0x80; x++)
 		FixCache(x, IRAM[x]);
@@ -396,7 +396,7 @@ static void Mapper19_StateRestore(int version) {
 	SyncMirror();
 	FixNTAR();
 	FixCRR();
-	SoundRestore();
+	SoundRestore(version);
 }
 
 static void M19SC(void) {
@@ -416,7 +416,14 @@ void NSFN106_Init(void) {
 	SetWriteHandler(0xf800, 0xffff, Mapper19_write);
 	SetWriteHandler(0x4800, 0x4fff, Mapper19_write);
 	SetReadHandler(0x4800, 0x4fff, Namco_Read4800);
+	dopol = 0;
+	memset(IRAM, 0, sizeof(IRAM));
 	Mapper19_ESI();
+	SoundRestore(0);
+	GameStateRestore = SoundRestore;
+	AddExState(IRAM, sizeof(IRAM), 0, "IRAM");
+	AddExState(&dopol, 1, 0, "GORF");
+	AddExState(N106_SStateRegs, ~0, 0, 0);
 }
 
 static int battery = 0;
@@ -457,6 +464,9 @@ static void N106_Power(void) {
 }
 
 void Mapper19_Init(CartInfo *info) {
+	/* These outlive a game, and may be its save. */
+	memset(WRAM, 0, sizeof(WRAM));
+	memset(IRAM, 0, sizeof(IRAM));
 	is210 = 0;
 	battery = info->battery;
 	info->Power = N106_Power;
@@ -485,10 +495,11 @@ static void Mapper210_StateRestore(int version) {
 	SyncPRG();
 	SyncMirror();
 	FixCRR();
-	SoundRestore();
+	SoundRestore(version);
 }
 
 void Mapper210_Init(CartInfo *info) {
+	battery = 0;
 	is210 = 1;
 	GameStateRestore = Mapper210_StateRestore;
 	info->Power = N106_Power;

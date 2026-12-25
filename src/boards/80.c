@@ -175,6 +175,7 @@ static void StateRestore(int version) {
 }
 
 void Mapper80_Init(CartInfo *info) {
+	memset(wram, 0, sizeof(wram));
 	isExMirr = 0;
 	info->Power = M80Power;
 	GameStateRestore = StateRestore;

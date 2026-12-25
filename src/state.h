@@ -60,6 +60,9 @@ void FCEUSS_SetHostChunk(int slot, const fceuss_host_chunk_t *hc);
 
 void ResetExState(void (*PreSave)(void), void (*PostSave)(void));
 void AddExState(void *v, uint32_t s, int type, char *desc);
+/* Zeroes what a board's table lists, as a power-on finds it: the values
+ * are static and outlive the game that set them. */
+void FCEUSS_ClearRegs(const SFORMAT *regs);
 
 /* SFORMAT 's' field encoding:
  *   bit 31     (0x80000000): FCEUSTATE_RLSB - byte-swap on save/load when

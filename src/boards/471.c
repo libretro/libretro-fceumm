@@ -49,7 +49,12 @@ static void pseudoScanline () {
 	X6502_IRQBegin(FCEU_IQEXT);
 }
 
+static void restore(int version) {
+	sync();
+}
+
 void Mapper471_Init(CartInfo *info) {
+	GameStateRestore =restore;
 	AddExState(stateRegs, ~0, 0, 0);
 	info->Power =power;
 	GameHBIRQHook =pseudoScanline;

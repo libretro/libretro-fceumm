@@ -83,6 +83,29 @@ static void iNES_ExecPower() {
 	}
 }
 
+static void iNES_Free(void) {
+	if (ROM) {
+		free(ROM);
+		ROM = NULL;
+	}
+	if (VROM) {
+		free(VROM);
+		VROM = NULL;
+	}
+	if (trainerpoo) {
+		free(trainerpoo);
+		trainerpoo = NULL;
+	}
+	if (ExtraNTARAM) {
+		free(ExtraNTARAM);
+		ExtraNTARAM = NULL;
+	}
+	if (MiscROM) {
+		free(MiscROM);
+		MiscROM = NULL;
+	}
+}
+
 static void iNESGI(int h) {
 	switch (h)
 	{
@@ -96,26 +119,7 @@ static void iNESGI(int h) {
 	case GI_CLOSE:
 		if (iNESCart.Close)
 			iNESCart.Close();
-		if (ROM) {
-			free(ROM);
-			ROM = NULL;
-		}
-		if (VROM) {
-			free(VROM);
-			VROM = NULL;
-		}
-		if (trainerpoo) {
-			free(trainerpoo);
-			trainerpoo = NULL;
-		}
-		if (ExtraNTARAM) {
-			free(ExtraNTARAM);
-			ExtraNTARAM = NULL;
-		}
-		if (MiscROM) {
-			free(MiscROM);
-			MiscROM = NULL;
-		}
+		iNES_Free();
 		break;
 	}
 }
@@ -1159,6 +1163,8 @@ static void iNES_read_header_info(void) {
          if (chr > 0x40000000u) chr = 0x40000000u;
          iNESCart.PRGRomSize = (int)prg;
          iNESCart.CHRRomSize = (int)chr;
+         ROM_size  = (prg + 0x3FFF) / 0x4000;
+         VROM_size = (chr + 0x1FFF) / 0x2000;
       }
       iNESCart.miscROMNumber =head.MiscRoms;
       if (iNESCart.miscROMNumber) {
@@ -1180,12 +1186,15 @@ static void iNES_read_header_info(void) {
       }
    } else {
       iNESCart.submapper = iNESCart.miscROMNumber = iNESCart.miscROMSize = 0;
+      /* 256 banks do not fit the header's byte. */
+      if (!ROM_size && iNESCart.totalFileSize >= 16 + 256 * 0x4000)
+         ROM_size = 256;
       iNESCart.PRGRomSize =ROM_size*0x4000;
       iNESCart.CHRRomSize =VROM_size*0x2000;
    }
 }
 
-int iNESLoad(const char *name, FCEUFILE *fp)
+static int iNES_LoadFile(const char *name, FCEUFILE *fp)
 {
    const char *tv_region[] = { "NTSC", "PAL", "Multi-region", "Dendy" };
    struct md5_context md5;
@@ -1198,6 +1207,7 @@ int iNESLoad(const char *name, FCEUFILE *fp)
    /* used for malloc and cart mapping */
    uint32_t rom_size_pow2    = 0;
    uint32_t vrom_size_pow2   = 0;
+   uint32_t rom_chip         = 0;
 
    if (FCEU_fread(&head, 1, 16, fp) != 16)
       return 0;
@@ -1268,7 +1278,9 @@ int iNESLoad(const char *name, FCEUFILE *fp)
    else if (romSize < filesize)
       FCEU_PrintError(" File contains %llu bytes of unused data\n", (unsigned long long)(filesize - romSize));
 
-   rom_size_pow2 = uppow2(iNESCart.PRGRomSize);
+   /* The boards count in banks of 16 KiB of PRG and 8 KiB of CHR. */
+   rom_chip      = uppow2(iNESCart.PRGRomSize);
+   rom_size_pow2 = rom_chip < 0x4000 ? 0x4000 : rom_chip;
 
    if ((ROM = (uint8_t*)FCEU_malloc(rom_size_pow2)) == NULL)
       return 0;
@@ -1276,31 +1288,25 @@ int iNESLoad(const char *name, FCEUFILE *fp)
    memset(ROM, 0xFF, rom_size_pow2);
    if (FCEU_fread(ROM, 1, iNESCart.PRGRomSize, fp) != (size_t)iNESCart.PRGRomSize)
       FCEU_PrintError(" PRG ROM block truncated; remaining bytes left as 0xFF (open bus).\n");
+   RepeatChip(ROM, rom_chip, rom_size_pow2);
 
    if (iNESCart.CHRRomSize) {
-      vrom_size_pow2 = uppow2(iNESCart.CHRRomSize);
+      rom_chip       = uppow2(iNESCart.CHRRomSize);
+      vrom_size_pow2 = rom_chip < 0x2000 ? 0x2000 : rom_chip;
 
       if ((VROM = (uint8_t*)FCEU_malloc(vrom_size_pow2)) == NULL)
-      {
-         free(ROM);
-         ROM = NULL;
          return 0;
-      }
 
       memset(VROM, 0xFF, vrom_size_pow2);
       if (FCEU_fread(VROM, 1, iNESCart.CHRRomSize, fp) != (size_t)iNESCart.CHRRomSize)
          FCEU_PrintError(" CHR ROM block truncated; remaining bytes left as 0xFF.\n");
+      RepeatChip(VROM, rom_chip, vrom_size_pow2);
    }
 
    if (iNESCart.miscROMSize) {
 	   MiscROM =(uint8_t*) FCEU_malloc(iNESCart.miscROMSize);
-	   if (!MiscROM) {
-		   free(VROM);
-		   free(ROM);
-		   VROM =NULL;
-		   ROM =NULL;
+	   if (!MiscROM)
 		   return 0;
-	   }
 	   if (FCEU_fread(MiscROM, 1, iNESCart.miscROMSize, fp) != (size_t)iNESCart.miscROMSize)
 		   FCEU_PrintError(" Misc ROM block truncated; remaining bytes left zero.\n");
    }
@@ -1330,7 +1336,7 @@ int iNESLoad(const char *name, FCEUFILE *fp)
    }
 #endif
 
-   if (iNESCart.iNES2 == 0) {
+   if (iNESCart.iNES2 == 0 && name) {
       if (strstr(name, "(E)") || strstr(name, "(e)") ||
             strstr(name, "(Europe)") || strstr(name, "(PAL)") ||
             strstr(name, "(F)") || strstr(name, "(f)") ||
@@ -1456,6 +1462,16 @@ int iNESLoad(const char *name, FCEUFILE *fp)
    FCEUI_SetVidSystem((iNESCart.region == 1) ? 1 : 0);
 
    return 1;
+}
+
+int iNESLoad(const char *name, FCEUFILE *fp)
+{
+   if (iNES_LoadFile(name, fp))
+      return 1;
+   /* Leave nothing for the next file, not even the trainer. */
+   ResetExState(0, 0);
+   iNES_Free();
+   return 0;
 }
 
 static int iNES_Init(int num) {
