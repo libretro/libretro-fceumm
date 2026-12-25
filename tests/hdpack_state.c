@@ -22,6 +22,11 @@
  *   names      of two conditions with one name the first one counts
  *   chain      of many tiles for one key the first one whose conditions
  *              hold is drawn, whichever kind of condition rules out others
+ *   lent       a buffer the frontend lends gets the picture that goes to
+ *              the core's own one without, with lines cropped too, and
+ *              one that is slow to read is not used
+ *   wav        a WAV file plays at its level, on any byte order, and one
+ *              with a header that makes no sense does no harm
  *   malformed  packs with numbers far out of range, or missing, load and
  *              run, and what they place outside the picture stays there
  *
@@ -55,6 +60,7 @@
 #define PACK_GAME  PACK_DIR "/hdpack_state_test"
 #define PACK_FILE  PACK_GAME "/hires.txt"
 #define PACK_IMAGE PACK_GAME "/a.dds"
+#define PACK_WAV   PACK_GAME "/a.wav"
 
 #define WIDTH      256
 #define HEIGHT     240
@@ -66,11 +72,17 @@
 
 static unsigned long picture[HEIGHT * WIDTH];
 static int pixel_bytes = 2;
+static unsigned int lent[HEIGHT][WIDTH + 8];
+static int lend;              /* 1 lends it, 2 lends it as slow to read */
+static const void *shown;     /* where the picture was */
+static const char *crop = "0";
+static short last_sound[2];
 
 static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)
 {
    unsigned x, y;
    memset(picture, 0, sizeof(picture));
+   shown = data;
    if (!data || pixel_bytes != 4)
       return;
    for (y = 0; y < h && y < HEIGHT; y++)
@@ -83,7 +95,15 @@ static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)
 }
 
 static void audio_cb(int16_t l, int16_t r) { (void)l; (void)r; }
-static size_t audio_batch_cb(const int16_t *d, size_t n) { (void)d; return n; }
+static size_t audio_batch_cb(const int16_t *d, size_t n)
+{
+   if (n)
+   {
+      last_sound[0] = d[n * 2 - 2];
+      last_sound[1] = d[n * 2 - 1];
+   }
+   return n;
+}
 static void input_poll_cb(void) { }
 static int16_t input_state_cb(unsigned a, unsigned b, unsigned c, unsigned d)
 {
@@ -106,9 +126,25 @@ static bool env_cb(unsigned cmd, void *data)
       case RETRO_ENVIRONMENT_GET_VARIABLE:
       {
          struct retro_variable *var = (struct retro_variable *)data;
+         if (!strcmp(var->key, "fceumm_overscan_v_top"))
+         {
+            var->value = crop;
+            return true;
+         }
          if (strcmp(var->key, "fceumm_nospritelimit"))
             return false;
          var->value = "disabled";
+         return true;
+      }
+      case RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER:
+      {
+         struct retro_framebuffer *fb = (struct retro_framebuffer *)data;
+         if (!lend || fb->width != WIDTH || fb->height > HEIGHT)
+            return false;
+         fb->data         = lent[0];
+         fb->pitch        = sizeof(lent[0]);
+         fb->format       = RETRO_PIXEL_FORMAT_XRGB8888;
+         fb->memory_flags = lend == 1 ? RETRO_MEMORY_TYPE_CACHED : 0;
          return true;
       }
       default:
@@ -140,6 +176,9 @@ static void store(unsigned v, unsigned addr)
 
 /* CHR RAM, all zero, and the background off from frame 32 on. */
 static int chr_ram;
+
+/* Loops track 1 at full volume, and keeps the emphasis bits on. */
+static int music;
 
 /* `count` solid sprites side by side with their tops at `y`, moving right
  * a pixel a frame. The code is in every 8 KiB bank,
@@ -186,7 +225,13 @@ static int write_rom(int mapper, unsigned y, unsigned count)
    }
    store(0x00, 0x2005);
    store(0x00, 0x2005);
-   store(0x1E, 0x2001);
+   if (music)
+   {
+      store(0x01, 0x4100);
+      store(0xFF, 0x4102);
+      store(0x01, 0x4105);
+   }
+   store(music ? 0xBE : 0x1E, 0x2001);
    store(0x80, 0x2000);
    idle          = 0xC000 + at;
    prg[at]       = 0x4C;             /* jmp self */
@@ -293,6 +338,7 @@ static void remove_files(void)
    remove(ROM_NAME);
    remove(PACK_FILE);
    remove(PACK_IMAGE);
+   remove(PACK_WAV);
 #ifdef _WIN32
    RemoveDirectoryA(PACK_GAME);
    RemoveDirectoryA(PACK_DIR);
@@ -732,6 +778,120 @@ static int test_chain(void)
    return test_packs("chain", list, (int)(sizeof(list) / sizeof(list[0])));
 }
 
+static int test_lent(void)
+{
+   static const char *const crops[] = { "0", "8" };
+   static unsigned long own[WIDTH * HEIGHT];
+   int i, k, bad = 0;
+
+   if (!write_pack("<img>a.dds\n<tile>0,1,00000000,0,0,1,Y\n"))
+      return 1;
+   for (i = 0; i < 2; i++)
+   {
+      for (k = 0; k < 3; k++)
+      {
+         music = 1;                  /* for its emphasis bits */
+         crop  = crops[i];
+         lend  = k;
+         if (!write_rom(0, 100, 1) || !start_game())
+            return 1;
+         run_frames(10);
+         if (!k)
+            memcpy(own, picture, sizeof(own));
+         if ((shown == lent[0]) != (k == 1))
+         {
+            printf("FAIL: lent: crop %s, the buffer was %sused\n", crop,
+                  k == 1 ? "not " : "");
+            bad = 1;
+         }
+         if (memcmp(own, picture, sizeof(own)))
+         {
+            printf("FAIL: lent: crop %s, another picture\n", crop);
+            bad = 1;
+         }
+         stop_game();
+      }
+   }
+   crop  = "0";
+   lend  = 0;
+   music = 0;
+   return bad;
+}
+
+/* A second of one level, 0x1234 to the left and -0x1234 to the right. */
+static int write_wav(unsigned channels, unsigned long size)
+{
+   static unsigned char wav[44 + 32000];
+   unsigned i;
+   FILE *f;
+
+   memset(wav, 0, 44);
+   memcpy(wav, "RIFF", 4);
+   memcpy(wav + 8, "WAVEfmt ", 8);
+   put32(wav + 4, sizeof(wav) - 8);
+   wav[16] = 16;
+   wav[20] = 1;
+   wav[22] = (unsigned char)channels;
+   put32(wav + 24, 8000);
+   put32(wav + 28, 32000);
+   wav[32] = 4;
+   wav[34] = 16;
+   memcpy(wav + 36, "data", 4);
+   put32(wav + 40, size);
+   for (i = 44; i < sizeof(wav); i += 4)
+   {
+      wav[i]     = 0x34;
+      wav[i + 1] = 0x12;
+      wav[i + 2] = 0xCC;
+      wav[i + 3] = 0xED;
+   }
+   f = fopen(PACK_WAV, "wb");
+   if (!f)
+      return 0;
+   fwrite(wav, 1, sizeof(wav), f);
+   return fclose(f) == 0;
+}
+
+static int test_wav(void)
+{
+   static const struct
+   {
+      unsigned channels;
+      unsigned long size;
+      int left, right;
+   } list[] = {
+      { 2, 32000,        0x1234 * 255 / 256, -(0x1234 * 255 / 256) - 1 },
+      { 2, 31999,        0x1234 * 255 / 256, -(0x1234 * 255 / 256) - 1 },
+      { 2, 32001,        0, 0 },
+      { 2, 0xFFFFFFFFUL, 0, 0 },
+      { 2, 3,            0, 0 },
+      { 0, 32000,        0, 0 },
+      { 3, 32000,        0, 0 }
+   };
+   unsigned i;
+   int bad = 0;
+
+   music = 1;
+   for (i = 0; i < sizeof(list) / sizeof(list[0]); i++)
+   {
+      printf("wav %u\n", i);
+      fflush(stdout);
+      if (!write_rom(0, 100, 1) || !write_pack("<bgm>0,1,a.wav\n")
+            || !write_wav(list[i].channels, list[i].size) || !start_game())
+         return 1;
+      run_frames(80);
+      if (last_sound[0] != list[i].left || last_sound[1] != list[i].right)
+      {
+         printf("FAIL: wav %u: the sound is %d %d, not %d %d\n", i,
+               last_sound[0], last_sound[1], list[i].left, list[i].right);
+         bad = 1;
+      }
+      stop_game();
+   }
+   music = 0;
+   return bad;
+}
+
 static int test_malformed(void)
 {
    static const pack_case list[] = {
@@ -801,7 +961,9 @@ int main(int argc, char **argv)
    fail += test_fallback();
    fail += test_names();
    fail += test_chain();
+   fail += test_lent();
    fail += test_malformed();
+   fail += test_wav();
    remove_files();
    printf("%s\n", fail ? "FAIL" : "PASS");
    return fail != 0;

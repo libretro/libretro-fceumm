@@ -223,6 +223,27 @@ static void hd_cond_cache_reset(void)
    }
 }
 
+/* What the emphasis bits make of each value of red, green and blue. */
+static uint8_t hd_emphasis[8][3][256];
+
+static void hd_emphasis_init(void)
+{
+   int bits, channel, bit, v;
+   for (bits = 0; bits < 8; bits++)
+      for (channel = 0; channel < 3; channel++)
+      {
+         double factor = 1.0;
+         for (bit = 0; bit < 3; bit++)
+            if (bits & (1 << bit))
+               factor *= bit == channel ? 1.1 : 0.9;
+         for (v = 0; v < 256; v++)
+         {
+            uint32_t to = (uint32_t)(v * factor);
+            hd_emphasis[bits][channel][v] = (uint8_t)(to > 255 ? 255 : to);
+         }
+      }
+}
+
 int hd_render_init(void)
 {
    uint32_t pixels = (HD_SCREEN_WIDTH * hd.scale) *
@@ -239,7 +260,7 @@ int hd_render_init(void)
          return 0;
       hd_frame_pixels = pixels;
    }
-   memset(hd_frame_buf, 0, pixels * sizeof(uint32_t));
+   hd_emphasis_init();
    return hd_cond_cache_init() && hd_add_cache_init();
 }
 
@@ -692,14 +713,14 @@ static INLINE uint32_t hd_adjust_brightness(uint32_t in, int brightness)
 }
 
 static INLINE void hd_draw_color(uint32_t color, uint32_t *out,
-      uint32_t screen_width, uint32_t scale)
+      uint32_t stride, uint32_t scale)
 {
    uint32_t i, j;
    for (i = 0; i < scale; i++)
    {
       for (j = 0; j < scale; j++)
          out[j] = color;
-      out += screen_width;
+      out += stride;
    }
 }
 
@@ -708,7 +729,7 @@ static INLINE void hd_draw_color(uint32_t color, uint32_t *out,
 /* Draw `n` screen pixels of a tile, from the one viewed to the right. */
 static void hd_draw_tile(const hd_tile_view *view,
       const hd_pack_tile *hd_tile, uint32_t n, uint32_t *out,
-      uint32_t screen_width, uint32_t scale)
+      uint32_t stride, uint32_t scale)
 {
    const hd_tile_rec *rec = view->rec;
    int32_t width      = (int32_t)(8 * scale);
@@ -762,7 +783,7 @@ static void hd_draw_tile(const hd_tile_view *view,
          }
       }
       in  += pitch;
-      out += screen_width;
+      out += stride;
    }
 }
 
@@ -1250,7 +1271,7 @@ static void hd_process_additional_sprites(void)
 /* Draw one group of background layers over a line. `hb`, if not NULL, is
  * set for every pixel a layer reaches, transparent or not. */
 static void hd_blit_bg_group(int group, uint32_t *line_out,
-      uint32_t screen_width, uint8_t *hb)
+      uint32_t stride, uint8_t *hb)
 {
    uint32_t scale = hd.scale;
    int count = hd_active_bg_count[group];
@@ -1281,7 +1302,7 @@ static void hd_blit_bg_group(int group, uint32_t *line_out,
       for (r = 0; r < scale; r++)
       {
          const uint32_t *in = cfg->row + (size_t)r * bmp->width + first;
-         uint32_t *out      = line_out + (size_t)r * screen_width
+         uint32_t *out      = line_out + (size_t)r * stride
                + lo * scale;
          uint32_t from      = 0;
          uint32_t to        = n;
@@ -1329,7 +1350,7 @@ static hd_sprite_match hd_sprite_matches[HD_MAX_SPRITES_PIXEL];
  * from the last to the first, down to but not including `low`. Returns
  * the first one that is not transparent, or 999. */
 static int hd_draw_sprites(uint32_t x, uint32_t y, hd_line *l, int behind,
-      int low, uint32_t *out, uint32_t screen_width, uint32_t scale)
+      int low, uint32_t *out, uint32_t stride, uint32_t scale)
 {
    int first = 999;
    int k;
@@ -1359,16 +1380,16 @@ static int hd_draw_sprites(uint32_t x, uint32_t y, hd_line *l, int behind,
       if (m->replaced)
          r->flags |= HD_REF_REPLACED;
       if (hd_sprite)
-         hd_draw_tile(&v, hd_sprite, 1, out, screen_width, scale);
+         hd_draw_tile(&v, hd_sprite, 1, out, stride, scale);
       else if (color)
          hd_draw_color(hd_palette[v.rec->colors[color]], out,
-               screen_width, scale);
+               stride, scale);
    }
    return first;
 }
 
 static void hd_compose_line(uint32_t y, uint32_t *line_out,
-      uint32_t screen_width)
+      uint32_t stride)
 {
    uint32_t scale = hd.scale;
    hd_line *l = &hd_screen.lines[y];
@@ -1379,8 +1400,13 @@ static void hd_compose_line(uint32_t y, uint32_t *line_out,
 
    /* Step 1: backdrop fill. Also clears the per-line has_background
     * coverage and initialises the behind-sprite record. */
-   for (x = 0; x < screen_width * scale; x++)
-      line_out[x] = backdrop;
+   for (x = 0; x < scale; x++)
+   {
+      uint32_t *row = line_out + (size_t)x * stride;
+      uint32_t i;
+      for (i = 0; i < HD_SCREEN_WIDTH * scale; i++)
+         row[i] = backdrop;
+   }
    memset(hd_line_has_bg, 0, sizeof(hd_line_has_bg));
    for (x = 0; x < HD_SCREEN_WIDTH; x++)
       hd_line_low_bg_spr[x] = 999;
@@ -1388,17 +1414,17 @@ static void hd_compose_line(uint32_t y, uint32_t *line_out,
       hd_sprite_matches[x].sprite = HD_NO_SPRITE;
 
    /* Step 2: BG group 0, blitted per line, recording has_background. */
-   hd_blit_bg_group(0, line_out, screen_width, hd_line_has_bg);
+   hd_blit_bg_group(0, line_out, stride, hd_line_has_bg);
 
    /* Step 3: behind-background sprites, per pixel. Records the lowest
     * opaque behind-BG sprite index into hd_line_low_bg_spr[x]. */
    for (x = 0; x < HD_SCREEN_WIDTH; x++)
       if (l->ref_count[x])
          hd_line_low_bg_spr[x] = (int16_t)hd_draw_sprites(x, y, l, 1, 999,
-               line_out + (size_t)x * scale, screen_width, scale);
+               line_out + (size_t)x * scale, stride, scale);
 
    /* Step 4: BG group 1, blitted per line, updating has_background. */
-   hd_blit_bg_group(1, line_out, screen_width, hd_line_has_bg);
+   hd_blit_bg_group(1, line_out, stride, hd_line_has_bg);
 
    /* Step 5: HD tile, else SD fallback gated by has_background. One tile
     * is found for each 8 pixels, from where hd_scroll_x_line puts them,
@@ -1428,7 +1454,7 @@ static void hd_compose_line(uint32_t y, uint32_t *line_out,
       }
 
       if (hd_tile)
-         hd_draw_tile(&v, hd_tile, n, out, screen_width, scale);
+         hd_draw_tile(&v, hd_tile, n, out, stride, scale);
       else if (render_original)
       {
          uint32_t i;
@@ -1437,30 +1463,31 @@ static void hd_compose_line(uint32_t y, uint32_t *line_out,
             uint8_t color = l->color[x + i];
             if (!hd_line_has_bg[x + i] || !(color & 0x40))
                hd_draw_color(hd_palette[color & 0x3F],
-                     out + (size_t)i * scale, screen_width, scale);
+                     out + (size_t)i * scale, stride, scale);
          }
       }
       x += n;
    }
 
    /* Step 6: BG group 2, blitted per line. */
-   hd_blit_bg_group(2, line_out, screen_width, NULL);
+   hd_blit_bg_group(2, line_out, stride, NULL);
 
    /* Step 7: front (above-background) sprites, gated by the recorded
     * lowest_bg_sprite for this pixel. */
    for (x = 0; x < HD_SCREEN_WIDTH; x++)
       if (l->ref_count[x])
          hd_draw_sprites(x, y, l, 0, hd_line_low_bg_spr[x],
-               line_out + (size_t)x * scale, screen_width, scale);
+               line_out + (size_t)x * scale, stride, scale);
 
    /* Step 8: BG group 3, blitted per line. */
-   hd_blit_bg_group(3, line_out, screen_width, NULL);
+   hd_blit_bg_group(3, line_out, stride, NULL);
 }
 
 static void hd_process_grayscale_emphasis(int line, uint32_t *out,
-      uint32_t hd_width)
+      uint32_t stride)
 {
    uint32_t scale = hd.scale;
+   uint32_t width = HD_SCREEN_WIDTH * scale;
    uint32_t x, y;
 
    if (hd_screen.line_grayscale[line])
@@ -1468,7 +1495,7 @@ static void hd_process_grayscale_emphasis(int line, uint32_t *out,
       uint32_t *p = out;
       for (y = 0; y < scale; y++)
       {
-         for (x = 0; x < hd_width; x++)
+         for (x = 0; x < width; x++)
          {
             uint32_t rgb = p[x];
             uint8_t average = (uint8_t)((((rgb >> 16) & 0xFF) +
@@ -1476,50 +1503,34 @@ static void hd_process_grayscale_emphasis(int line, uint32_t *out,
             p[x] = (rgb & 0xFF000000u) | ((uint32_t)average << 16) |
                   ((uint32_t)average << 8) | average;
          }
-         p += hd_width;
+         p += stride;
       }
    }
 
    if (hd_screen.line_emphasis[line])
    {
-      uint8_t emphasis = hd_screen.line_emphasis[line];
-      double red = 1.0, green = 1.0, blue = 1.0;
+      const uint8_t (*lut)[256] =
+            (const uint8_t (*)[256])hd_emphasis[hd_screen.line_emphasis[line] & 7];
       uint32_t *p = out;
-
-      if (emphasis & 0x01)
-      {
-         red *= 1.1; green *= 0.9; blue *= 0.9;
-      }
-      if (emphasis & 0x02)
-      {
-         green *= 1.1; red *= 0.9; blue *= 0.9;
-      }
-      if (emphasis & 0x04)
-      {
-         blue *= 1.1; red *= 0.9; green *= 0.9;
-      }
 
       for (y = 0; y < scale; y++)
       {
-         for (x = 0; x < hd_width; x++)
+         for (x = 0; x < width; x++)
          {
             uint32_t rgb = p[x];
-            uint32_t r = (uint32_t)(((rgb >> 16) & 0xFF) * red);
-            uint32_t g = (uint32_t)(((rgb >> 8) & 0xFF) * green);
-            uint32_t b = (uint32_t)((rgb & 0xFF) * blue);
-            if (r > 255) r = 255;
-            if (g > 255) g = 255;
-            if (b > 255) b = 255;
-            p[x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+            p[x] = 0xFF000000u | ((uint32_t)lut[0][(rgb >> 16) & 0xFF] << 16) |
+                  ((uint32_t)lut[1][(rgb >> 8) & 0xFF] << 8) |
+                  lut[2][rgb & 0xFF];
          }
-         p += hd_width;
+         p += stride;
       }
    }
 }
 
-const uint32_t *HDNes_ComposeFrame(void)
+const uint32_t *HDNes_ComposeFrame(uint32_t *lent, size_t lent_stride,
+      int top, int count)
 {
-   uint32_t screen_width = HD_SCREEN_WIDTH * hd.scale;
+   uint32_t own_stride = HD_SCREEN_WIDTH * hd.scale;
    int layer;
    int y;
 
@@ -1564,17 +1575,18 @@ const uint32_t *HDNes_ComposeFrame(void)
 
    for (y = 0; y < HD_SCREEN_HEIGHT; y++)
    {
-      uint32_t buffer_index = (uint32_t)y * screen_width * hd.scale;
-      uint32_t line_start = buffer_index;
+      /* Lines that are not shown are drawn as well: conditions look at
+       * what became of their tiles. */
+      int is_lent     = lent && y >= top && y < top + count;
+      uint32_t stride = is_lent ? (uint32_t)lent_stride : own_stride;
+      uint32_t *out   = is_lent
+            ? lent + (size_t)(y - top) * hd.scale * lent_stride
+            : hd_frame_buf + (size_t)y * hd.scale * own_stride;
 
       hd_on_line_start(y);
-      hd_compose_line((uint32_t)y, hd_frame_buf + line_start,
-            screen_width);
-      (void)buffer_index;
-
-      hd_process_grayscale_emphasis(y, hd_frame_buf + line_start,
-            screen_width);
+      hd_compose_line((uint32_t)y, out, stride);
+      hd_process_grayscale_emphasis(y, out, stride);
    }
 
-   return hd_frame_buf;
+   return lent ? lent : hd_frame_buf + (size_t)top * hd.scale * own_stride;
 }

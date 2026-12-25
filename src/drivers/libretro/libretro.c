@@ -3255,17 +3255,37 @@ static void retro_run_blit(uint8_t *gfx)
 #ifdef HAVE_HDPACK
    if (hdnes_active)
    {
-      const uint32_t *hdbuf = HDNes_ComposeFrame();
+      unsigned scale   = HDNes_GetScale();
+      unsigned lines   = NES_HEIGHT - crop_overscan_v_top - crop_overscan_v_bottom;
+      unsigned hwidth  = (NES_WIDTH - crop_overscan_h_left - crop_overscan_h_right) * scale;
+      size_t   hpitch  = (size_t)NES_WIDTH * scale * sizeof(uint32_t);
+      uint32_t *lent   = NULL;
+      const uint32_t *hdbuf;
+
+      /* Whole lines are composed, and blended where they are. */
+      if (hwidth == NES_WIDTH * scale)
+      {
+         struct retro_framebuffer fb = {0};
+         fb.width        = hwidth;
+         fb.height       = lines * scale;
+         fb.access_flags = RETRO_MEMORY_ACCESS_WRITE | RETRO_MEMORY_ACCESS_READ;
+         if (environ_cb(RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER, &fb)
+               && fb.format == RETRO_PIXEL_FORMAT_XRGB8888
+               && fb.data
+               && (fb.memory_flags & RETRO_MEMORY_TYPE_CACHED)
+               && (fb.pitch % sizeof(uint32_t)) == 0)
+         {
+            lent   = (uint32_t *)fb.data;
+            hpitch = fb.pitch;
+         }
+      }
+
+      hdbuf = HDNes_ComposeFrame(lent, hpitch / sizeof(uint32_t),
+            crop_overscan_v_top, lines);
       if (hdbuf)
       {
-         unsigned scale   = HDNes_GetScale();
-         unsigned hwidth  = (NES_WIDTH - crop_overscan_h_left - crop_overscan_h_right) * scale;
-         unsigned hheight = (NES_HEIGHT - crop_overscan_v_top - crop_overscan_v_bottom) * scale;
-         size_t   stride  = (size_t)NES_WIDTH * scale;
-
-         video_cb(hdbuf + (size_t)crop_overscan_v_top * scale * stride
-                    + (size_t)crop_overscan_h_left * scale,
-               hwidth, hheight, stride * sizeof(uint32_t));
+         video_cb(hdbuf + (size_t)crop_overscan_h_left * scale,
+               hwidth, lines * scale, hpitch);
          return;
       }
    }

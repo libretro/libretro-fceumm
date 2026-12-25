@@ -84,10 +84,12 @@ uint32_t *HDNes_FrameNumber(void);
 
 /* ---- video (libretro.c) ------------------------------------------ */
 
-/* Compose the HD frame from the recorded PPU data.  Returns a
- * (256*scale) x (240*scale) XRGB8888 buffer owned by the HD pack
- * module. */
-const uint32_t *HDNes_ComposeFrame(void);
+/* Compose the HD frame from the recorded PPU data, in XRGB8888. The
+ * `count` screen lines from `top` on go to `lent`, a buffer of 256*scale
+ * by count*scale pixels that must be fast to read as well; without one,
+ * to a buffer of the HD pack module. Returns the first of them. */
+const uint32_t *HDNes_ComposeFrame(uint32_t *lent, size_t lent_stride,
+      int top, int count);
 
 /* Fed from FCEUD_SetPalette so HD output follows the user's palette
  * choice unless the pack ships its own palette.dat. */

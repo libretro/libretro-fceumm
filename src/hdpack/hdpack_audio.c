@@ -35,6 +35,9 @@
 
 #define HD_MAX_SFX 16
 
+/* The one layout rwav reads. */
+#define HD_WAV_HEADER 44
+
 /* One audio file, loaded before play and shared by every track that
  * names it. WAV files, and any file played as SFX, are held as PCM that
  * the voices read in place; a file played only as BGM keeps its
@@ -76,6 +79,20 @@ hdnes_audio_state hdnes_audio_ss;
 uint8_t hdnes_audio_voices[HDNES_VOICES_BYTES];
 static uint8_t hd_track_error = 0;
 static int hd_bgm_paused = 0;
+
+static void hd_put32(uint8_t *p, uint32_t v)
+{
+   p[0] = (uint8_t)v;
+   p[1] = (uint8_t)(v >> 8);
+   p[2] = (uint8_t)(v >> 16);
+   p[3] = (uint8_t)(v >> 24);
+}
+
+static uint32_t hd_get32(const uint8_t *p)
+{
+   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+         ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
 
 /* ---- loading ---------------------------------------------------------------- */
 
@@ -129,42 +146,54 @@ static int hd_str_iends(const char *s, const char *suffix)
    return 1;
 }
 
-static int hd_source_load_wav(hd_source *src, const uint8_t *data,
+/* Takes the file over: its samples are played where they are. */
+static int hd_source_load_wav(hd_source *src, uint8_t *data,
       size_t size)
 {
+   /* Only the header is parsed, with one frame of samples. */
+   uint8_t head[HD_WAV_HEADER + 4];
    rwav_t wav;
+   uint32_t bytes;
+
    memset(&wav, 0, sizeof(wav));
-   if (rwav_load(&wav, data, size) != RWAV_ITERATE_DONE)
+   if (size >= sizeof(head))
+      memcpy(head, data, sizeof(head));
+   else
+      memset(head, 0, sizeof(head));
+   bytes = hd_get32(head + HD_WAV_HEADER - 4);
+   hd_put32(head + HD_WAV_HEADER - 4, 4);
+   if ((!head[22] && !head[23]) || bytes > size - HD_WAV_HEADER ||
+         rwav_load(&wav, head, sizeof(head)) != RWAV_ITERATE_DONE)
    {
       hd_log("Invalid WAV file: %s", src->path);
       return 0;
    }
-   if (wav.bitspersample != 16 || wav.numchannels < 1 ||
-         wav.numchannels > 2 || !wav.samplerate || !wav.numsamples)
+   rwav_free(&wav);
+   if (wav.bitspersample == 16)
+      bytes /= 2 * wav.numchannels;
+   if (wav.bitspersample != 16 || wav.numchannels > 2 || !wav.samplerate ||
+         !bytes)
    {
       hd_log("Unsupported WAV format (need 16-bit mono/stereo): %s",
             src->path);
-      rwav_free(&wav);
       return 0;
    }
 #ifdef MSB_FIRST
-   /* rwav_load memcpys the PCM chunk verbatim; WAV samples are
-    * little-endian on disk, so swap once for big-endian hosts. */
    {
-      uint8_t *raw = (uint8_t*)wav.samples;
-      size_t n = wav.subchunk2size & ~(size_t)1;
+      uint8_t *raw = data + HD_WAV_HEADER;
+      size_t n     = (size_t)bytes * 2 * wav.numchannels;
       size_t k;
       for (k = 0; k < n; k += 2)
       {
          uint8_t tmp = raw[k];
-         raw[k] = raw[k + 1];
-         raw[k + 1] = tmp;
+         raw[k]      = raw[k + 1];
+         raw[k + 1]  = tmp;
       }
    }
 #endif
-   src->owned    = (void*)wav.samples;
-   src->pcm      = (const int16_t*)wav.samples;
-   src->frames   = (uint32_t)wav.numsamples;
+   src->owned    = data;
+   src->pcm      = (const int16_t*)(data + HD_WAV_HEADER);
+   src->frames   = bytes;
    src->rate     = wav.samplerate;
    src->channels = wav.numchannels;
    return 1;
@@ -255,9 +284,10 @@ static int hd_source_load(hd_source *src, const char *path, int as_pcm)
          (size >= 12 && memcmp(data, "RIFF", 4) == 0 &&
           memcmp(data + 8, "WAVE", 4) == 0))
    {
-      int ok = hd_source_load_wav(src, data, size);
+      if (hd_source_load_wav(src, data, size))
+         return 1;
       free(data);
-      return ok;
+      return 0;
    }
 
    src->vorb = rvorbis_open_memory(data, (int)size, &error, NULL);
@@ -653,20 +683,6 @@ void HDNes_MixAudio(int32_t *stereo_packed, size_t frames,
       samples[f * 2] = (int16_t)acc_l;
       samples[f * 2 + 1] = (int16_t)acc_r;
    }
-}
-
-static void hd_put32(uint8_t *p, uint32_t v)
-{
-   p[0] = (uint8_t)v;
-   p[1] = (uint8_t)(v >> 8);
-   p[2] = (uint8_t)(v >> 16);
-   p[3] = (uint8_t)(v >> 24);
-}
-
-static uint32_t hd_get32(const uint8_t *p)
-{
-   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-         ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
 /* Voice layout: flags (1 = in use, 2 = primed, 4 = done), track id,
