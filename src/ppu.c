@@ -900,22 +900,37 @@ static void Fixit1(void) {
 }
 
 void MMC5_hb(int);		/* Ugh ugh ugh. */
-static void DoLine(void)
-{
-	int x;
-	uint8_t *target = NULL;
-	uint8_t *dtarget = NULL;
 
-	if (scanline >= 240 && (unsigned)scanline != totalscanlines)
-	{
-		X6502_Run(256 + 69);
-		scanline++;
-		X6502_Run(16);
-		return;
+/* The lines are run as steps of the CPU's loop. Each does what is due
+ * after the cycles the one before it returned, and returns how many are
+ * next. */
+static int32_t (*line_step)(void);
+
+static int32_t LineStep(void) {
+	return line_step();
+}
+
+static int32_t LineDone(void);
+static int32_t PictureDone(void);
+static int32_t HBlankBeforeHook(void);
+static int32_t HBlankHook(void);
+static int32_t HBlankScroll(void);
+static int32_t HBlankLateHook(void);
+static int32_t HBlankDone(void);
+
+static int32_t ExtraLineDone(void) {
+	scanline++;
+	line_step = LineDone;
+	return 16;
+}
+
+static int32_t StartLine(void) {
+	deempcnt[deemp]++;
+
+	if (scanline >= 240 && (unsigned)scanline != totalscanlines) {
+		line_step = ExtraLineDone;
+		return 256 + 69;
 	}
-
-	target = XBuf + ((scanline < 240 ? scanline : 240) << 8);
-	dtarget = XDBuf + ((scanline < 240 ? scanline : 240) << 8);
 
 #ifdef HAVE_HDPACK
 	/* HD packs: snapshot the loopy-t / fine-x scroll registers at line
@@ -926,7 +941,15 @@ static void DoLine(void)
 
 	if (MMC5Hack && (ScreenON || SpriteON)) MMC5_hb(scanline);
 
-	X6502_Run(256);
+	line_step = PictureDone;
+	return 256;
+}
+
+static int32_t PictureDone(void) {
+	int x;
+	uint8_t *target  = XBuf + ((scanline < 240 ? scanline : 240) << 8);
+	uint8_t *dtarget = XDBuf + ((scanline < 240 ? scanline : 240) << 8);
+
 	EndRL();
 
 	if (rendis & 2) {/* User asked to not display background data. */
@@ -965,11 +988,14 @@ static void DoLine(void)
 			and_mask &= 0x3f3f3f3fu;
 			or_mask   = 0x80808080u;
 		}
-		for (x = 0; x < 256; x += 4) {
-			uint32_t w;
-			memcpy(&w, target + x, 4);
-			w = (w & and_mask) | or_mask;
-			memcpy(target + x, &w, 4);
+		for (x = 0; x < 256; x += 16) {
+			uint32_t w[4];
+			memcpy(w, target + x, 16);
+			w[0] = (w[0] & and_mask) | or_mask;
+			w[1] = (w[1] & and_mask) | or_mask;
+			w[2] = (w[2] & and_mask) | or_mask;
+			w[3] = (w[3] & and_mask) | or_mask;
+			memcpy(target + x, w, 16);
 		}
 	}
 
@@ -982,23 +1008,41 @@ static void DoLine(void)
 		FetchSpriteData();
 
 	if (GameHBIRQHook && (ScreenON || SpriteON) && ((PPU[0] & 0x38) != 0x18)) {
-		X6502_Run(6);
-		Fixit2();
-		X6502_Run(4);
-		/* A board that changes mode can take its hook away. */
-		if (GameHBIRQHook)
-			GameHBIRQHook();
-		X6502_Run(85 - 16 - 10);
+		line_step = HBlankBeforeHook;
 	} else {
-		X6502_Run(6);	/* Tried 65, caused problems with Slalom(maybe others) */
-		Fixit2();
-		X6502_Run(85 - 6 - 16);
-
-		/* A semi-hack for Star Trek: 25th Anniversary */
-		if (GameHBIRQHook && (ScreenON || SpriteON) && ((PPU[0] & 0x38) != 0x18))
-			GameHBIRQHook();
+		line_step = HBlankScroll;	/* Tried 65, caused problems with Slalom(maybe others) */
 	}
+	return 6;
+}
 
+static int32_t HBlankBeforeHook(void) {
+	Fixit2();
+	line_step = HBlankHook;
+	return 4;
+}
+
+static int32_t HBlankHook(void) {
+	/* A board that changes mode can take its hook away. */
+	if (GameHBIRQHook)
+		GameHBIRQHook();
+	line_step = HBlankDone;
+	return 85 - 16 - 10;
+}
+
+static int32_t HBlankScroll(void) {
+	Fixit2();
+	line_step = HBlankLateHook;
+	return 85 - 6 - 16;
+}
+
+static int32_t HBlankLateHook(void) {
+	/* A semi-hack for Star Trek: 25th Anniversary */
+	if (GameHBIRQHook && (ScreenON || SpriteON) && ((PPU[0] & 0x38) != 0x18))
+		GameHBIRQHook();
+	return HBlankDone();
+}
+
+static int32_t HBlankDone(void) {
 	if (SpriteON)
 		RefreshSprites();
 	if (GameHBIRQHook2 && (ScreenON || SpriteON))
@@ -1011,7 +1055,46 @@ static void DoLine(void)
 #endif
 		ResetRL(XBuf + (scanline << 8));
 	}
-	X6502_Run(16);
+	line_step = LineDone;
+	return 16;
+}
+
+/* The CPU can't see the picture being drawn, or the PPU getting ready for
+ * the next line, until it calls a handler. What it can is the scanline
+ * hook's interrupt; and the next line's first tiles are to be fetched when
+ * it starts. */
+static int32_t LineAhead(void) {
+	int32_t cycles;
+
+	if (scanline >= 240 || PPU_hook || MMC5Hack || MapIRQHook || InputScanlineHook || encryptOpcodes)
+		return 0;
+#ifdef HAVE_HDPACK
+	if (hdnes_active)
+		return 0;
+#endif
+	if (line_step == HBlankBeforeHook)
+		return 4;
+	if (line_step == HBlankScroll)
+		return 85 - 6 - 16;
+	if (line_step != PictureDone && line_step != LineDone)
+		return 0;
+	cycles = 6 + ((GameHBIRQHook && (ScreenON || SpriteON) && ((PPU[0] & 0x38) != 0x18)) ? 4 : 85 - 6 - 16);
+	if (line_step == LineDone)
+		cycles += 256;
+	return cycles;
+}
+
+static int32_t LineDone(void) {
+	if ((unsigned)scanline < normal_scanlines || (unsigned)scanline == totalscanlines)
+		overclocked = 0;
+	else {
+		if (DMC_7bit && skip_7bit_overclocking) { /* 7bit sample started after 240th line */
+			overclocked = 0;
+			return 0;
+		}
+		overclocked = 1;
+	}
+	return ((unsigned)scanline < totalscanlines) ? StartLine() : 0;
 }
 
 #define V_FLIP  0x80
@@ -1498,6 +1581,7 @@ void FCEUPPU_Power(void) {
 	}
 
 	BWrite[0x4014] = B4014;
+	X6502_HandlersChanged(0x2000, 0x4014);
 }
 
 
@@ -1586,19 +1670,8 @@ int FCEUPPU_Loop(int skip) {
 			else
 				totalscanlines = normal_scanlines + (overclock_enabled ? extrascanlines : 0);
 
-			for (scanline = 0; (unsigned)scanline < totalscanlines; ) {	/* scanline is incremented in  DoLine.  Evil. :/ */
-				deempcnt[deemp]++;
-				DoLine();
-				if ((unsigned)scanline < normal_scanlines || (unsigned)scanline == totalscanlines)
-					overclocked = 0;
-				else {
-					if (DMC_7bit && skip_7bit_overclocking) { /* 7bit sample started after 240th line */
-						overclocked = 0;
-						break;
-					}
-					overclocked = 1;
-				}
-			}
+			scanline = 0;
+			X6502_RunSteps(StartLine(), LineStep, LineAhead);
 
 			DMC_7bit = 0;
 			if (MMC5Hack && (ScreenON || SpriteON)) MMC5_hb(scanline);

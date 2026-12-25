@@ -42,6 +42,10 @@ typedef struct {
 					 */
 } CartInfo;
 
+/* Whether a 2 KiB page of the CPU has nothing mapped, or can be written. */
+int CartPageUnmapped(int page);
+int CartPageIsRAM(int page);
+
 extern uint8_t *Page[32], *VPage[8], *MMC5SPRVPage[8], *MMC5BGVPage[8];
 
 void ResetCartMapping(void);

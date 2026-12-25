@@ -25,7 +25,7 @@ case 0x00:  /* BRK */
 			_PC++;
 			PUSH(_PC>>8);
 			PUSH(_PC);
-			PUSH(_P|U_FLAG|B_FLAG);
+			PUSH(FULL_P()|U_FLAG|B_FLAG);
 			_P|=I_FLAG;
 			_PI|=I_FLAG;
 			_PC=RdMem(0xFFFE);
@@ -33,9 +33,10 @@ case 0x00:  /* BRK */
 			break;
 
 case 0x40:  /* RTI */
-			_P=POP();
+			SET_P(POP());
 			/* _PI=_P; This is probably incorrect, so it's commented out. */
 			_PI = _P;
+			POLL_OLD_I;
 			_PC=POP();
 			_PC|=POP()<<8;
 			break;
@@ -50,24 +51,25 @@ case 0x48: /* PHA */
 			PUSH(_A);
 			break;
 case 0x08: /* PHP */
-			PUSH(_P|U_FLAG|B_FLAG);
+			PUSH(FULL_P()|U_FLAG|B_FLAG);
 			break;
 case 0x68: /* PLA */
 			_A=POP();
 			X_ZN(_A);
 			break;
 case 0x28: /* PLP */
-			_P=POP();
+			SET_P(POP());
+			POLL_OLD_I;
 			break;
 case 0x4C:
 		{
-			uint16_t ptmp=_PC;
+			uint32_t from=_PC;
 			uint32_t npc;
 
-			npc=RdMem(ptmp);
-			ptmp++;
-			npc|=RdMem(ptmp)<<8;
+			GetAB(npc);
 			_PC=npc;
+			if (npc<from)
+				LOOPED();
 		}
 		break; /* JMP ABSOLUTE */
 case 0x6C:
@@ -81,11 +83,11 @@ case 0x6C:
 case 0x20: /* JSR */
 			{
 			uint8_t npc;
-			npc=RdMem(_PC);
+			npc=OPERAND();
 			_PC++;
 			PUSH(_PC>>8);
 			PUSH(_PC);
-			_PC=RdMem(_PC)<<8;
+			_PC=OPERAND()<<8;
 			_PC|=npc;
 			}
 			break;
@@ -143,6 +145,7 @@ case 0xD8: /* CLD */
 			break;
 case 0x58: /* CLI */
 			_P&=~I_FLAG;
+			POLL_OLD_I;
 			break;
 case 0xB8: /* CLV */
 			_P&=~V_FLAG;
@@ -156,6 +159,7 @@ case 0xF8: /* SED */
 			break;
 case 0x78: /* SEI */
 			_P|=I_FLAG;
+			POLL_OLD_I;
 			break;
 
 case 0xEA: /* NOP */
@@ -305,16 +309,16 @@ case 0x90: JR(!(_P&C_FLAG)); break;
 case 0xB0: JR(_P&C_FLAG); break;
 
 /* BEQ */
-case 0xF0: JR(_P&Z_FLAG); break;
+case 0xF0: JR(Z_SET); break;
 
 /* BNE */
-case 0xD0: JR(!(_P&Z_FLAG)); break;
+case 0xD0: JR(!Z_SET); break;
 
 /* BMI */
-case 0x30: JR(_P&N_FLAG); break;
+case 0x30: JR(N_SET); break;
 
 /* BPL */
-case 0x10: JR(!(_P&N_FLAG)); break;
+case 0x10: JR(!N_SET); break;
 
 /* BVC */
 case 0x50: JR(!(_P&V_FLAG)); break;

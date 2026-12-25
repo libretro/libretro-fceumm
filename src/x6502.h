@@ -24,6 +24,11 @@
 #include "x6502struct.h"
 
 void X6502_Run(int32_t cycles);
+/* The same as X6502_Run, step, and X6502_Run for as many as it returned, and
+ * so on until that is 0. Steps that nothing but a handler could tell the
+ * absence of can wait for the next one: ahead returns how many cycles past
+ * the next step the first is that can't. */
+void X6502_RunSteps(int32_t cycles, int32_t (*step)(void), int32_t (*ahead)(void));
 
 extern uint32_t timestamp;
 extern uint32_t x6502_sound_lag;
@@ -45,6 +50,7 @@ extern uint8_t encryptOpcodesConfig;
 #define Z_FLAG  0x02
 #define C_FLAG  0x01
 
+/* Gets every instruction's cycles as it is fetched. */
 extern void FP_FASTAPASS(1) (*MapIRQHook)(int a);
 
 #define NTSC_CPU (dendy ? 1773447.467 : 1789772.7272727272727272)
@@ -61,6 +67,10 @@ extern void FP_FASTAPASS(1) (*MapIRQHook)(int a);
 #define FCEU_IQTEMP     0x800
 
 void X6502_Init(void);
+/* To be called when these entries of the handler tables change, and when
+ * the cart maps a 2 KiB page elsewhere. */
+void X6502_HandlersChanged(int32_t start, int32_t end);
+void X6502_PageChanged(int p);
 void X6502_Reset(void);
 void X6502_Power(void);
 /* Moves the frame's cycles out of timestamp and sound_timestamp,

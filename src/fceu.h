@@ -56,6 +56,10 @@ extern uint8_t MMC5HackSPPage;
 
 extern uint8_t RAM[0x800];
 
+/* Whether a handler only reads or writes RAM in a 2 KiB page. */
+int FCEU_IsRAMRead(readfunc func, int page);
+int FCEU_IsRAMWrite(writefunc func, int page);
+
 extern readfunc ARead[0x10000];
 /* The entry of the read handler table that serves an address. */
 readfunc *FCEU_ReadSlot(int32_t a);

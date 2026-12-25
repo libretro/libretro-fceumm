@@ -114,12 +114,14 @@ void FlushGenieRW(void)
       free(BWriteG);
       AReadG = NULL;
       BWriteG = NULL;
+      X6502_HandlersChanged(0x8000, 0xFFFF);
    }
    RWWrap = 0;
 }
 
 readfunc *FCEU_ReadSlot(int32_t a)
 {
+	X6502_HandlersChanged(a, a);
 	if (a >= 0x8000 && RWWrap)
 		return &AReadG[a - 0x8000];
 	return &ARead[a];
@@ -149,6 +151,7 @@ void FASTAPASS(3) SetReadHandler(int32_t start, int32_t end, readfunc func)
 		for (x = end; x >= start; x--)
 			ARead[x] = func;
 
+	X6502_HandlersChanged(start, end);
 	FCEU_CheatSetHandlers(start, end, func);
 }
 
@@ -178,6 +181,8 @@ void FASTAPASS(3) SetWriteHandler(int32_t start, int32_t end, writefunc func)
 	else
 		for (x = end; x >= start; x--)
 			BWrite[x] = func;
+
+	X6502_HandlersChanged(start, end);
 }
 
 uint8_t RAM[0x800];
@@ -202,6 +207,16 @@ static DECLFW(BRAMH)
 static DECLFR(ARAMH)
 {
 	return RAM[A & 0x7FF];
+}
+
+int FCEU_IsRAMRead(readfunc func, int page)
+{
+	return page < 4 && (func == ARAMH || (func == ARAML && !page));
+}
+
+int FCEU_IsRAMWrite(writefunc func, int page)
+{
+	return page < 4 && (func == BRAMH || (func == BRAML && !page));
 }
 
 void FCEUI_CloseGame(void)

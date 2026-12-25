@@ -92,12 +92,22 @@ static INLINE void setpageptr(int s, uint32_t A, uint8_t *p, int ram) {
 		for (x = (s >> 1) - 1; x >= 0; x--) {
 			PRGIsRAM[AB + x] = ram;
 			Page[AB + x] = p - A;
+			X6502_PageChanged(AB + x);
 		}
 	else
 		for (x = (s >> 1) - 1; x >= 0; x--) {
 			PRGIsRAM[AB + x] = 0;
 			Page[AB + x] = unmapped - ((AB + x) << 11);
+			X6502_PageChanged(AB + x);
 		}
+}
+
+int CartPageUnmapped(int page) {
+	return Page[page] + (page << 11) == unmapped;
+}
+
+int CartPageIsRAM(int page) {
+	return PRGIsRAM[page];
 }
 
 static uint8_t nothing[8192];
@@ -107,6 +117,7 @@ void ResetCartMapping(void) {
 	for (x = 0; x < 32; x++) {
 		Page[x] = nothing - x * 2048;
 		PRGIsRAM[x] = 0;
+		X6502_PageChanged(x);
 		PRGptr[x] = CHRptr[x] = 0;
 		PRGsize[x] = CHRsize[x] = 0;
 	}
