@@ -6,7 +6,10 @@
  * Every decoder is asked for ARGB output (supports_rgba = false), which
  * is the same channel order Mesen uses internally, then alpha is
  * premultiplied exactly like Mesen's HdPackBitmapInfo::PremultiplyAlpha
- * so the blend paths in hdpack_render.c can be ported one to one. */
+ * so the blend paths in hdpack_render.c can be ported one to one.
+ *
+ * A pack's colours are palette values: the decoders are told to leave
+ * them as they are stored, whatever profile the file carries. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -72,7 +75,6 @@ static int hd_decode_png(const uint8_t *data, size_t size,
       goto end;
    if (!rpng_start(rpng))
       goto end;
-   /* A pack's colours are palette values, shown as they are stored. */
    rpng_set_raw_colour(rpng, true);
    while (rpng_iterate_image(rpng)) { }
    if (!rpng_is_valid(rpng))
@@ -119,6 +121,7 @@ static int hd_decode_webp(const uint8_t *data, size_t size,
    if (rwebp_set_buf_ptr(rwebp, (void*)data, size))
    {
       int process_ret;
+      rwebp_set_raw_colour(rwebp, true);
       do
       {
          process_ret = rwebp_process_image(rwebp, (void**)pixels, size,

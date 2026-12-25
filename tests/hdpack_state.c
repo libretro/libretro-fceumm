@@ -30,6 +30,7 @@
  *              one that is slow to read is not used
  *   png        a PNG image shows the colours it stores, whatever gamma it
  *              names
+ *   webp       a WebP image does too, whatever profile it carries
  *   wav        a WAV file plays at its level, on any byte order, with other
  *              chunks before its samples too, as far as the file goes, and
  *              one with a header that makes no sense does no harm
@@ -67,6 +68,7 @@
 #define PACK_FILE  PACK_GAME "/hires.txt"
 #define PACK_IMAGE PACK_GAME "/a.dds"
 #define PACK_PNG   PACK_GAME "/a.png"
+#define PACK_WEBP  PACK_GAME "/a.webp"
 #define PACK_WAV   PACK_GAME "/a.wav"
 
 #define WIDTH      256
@@ -357,6 +359,7 @@ static void remove_files(void)
    remove(PACK_FILE);
    remove(PACK_IMAGE);
    remove(PACK_PNG);
+   remove(PACK_WEBP);
    remove(PACK_WAV);
 #ifdef _WIN32
    RemoveDirectoryA(PACK_GAME);
@@ -957,6 +960,134 @@ static int test_png(void)
    return bad;
 }
 
+/* sRGB's primaries with linear curves, so that a decoder that follows it
+ * changes the colours. */
+#define ICC_SIZE (132 + 6 * 12 + 3 * 20 + 16)
+
+static void make_icc(unsigned char *p)
+{
+   static const char tags[6][5] =
+   { "rXYZ", "gXYZ", "bXYZ", "rTRC", "gTRC", "bTRC" };
+   static const unsigned long xyz[3][3] = {
+      { 0x6FA2, 0x38F5, 0x0390 },
+      { 0x6299, 0xB785, 0x18DA },
+      { 0x24A0, 0x0F84, 0xB6CF }
+   };
+   unsigned i, k;
+
+   memset(p, 0, ICC_SIZE);
+   put32_be(p, ICC_SIZE);
+   put32_be(p + 8, 0x02100000UL);
+   memcpy(p + 12, "mntrRGB XYZ ", 12);
+   memcpy(p + 36, "acsp", 4);
+   put32_be(p + 68, 0xF6D6);
+   put32_be(p + 72, 0x10000UL);
+   put32_be(p + 76, 0xD32D);
+   put32_be(p + 128, 6);
+   for (i = 0; i < 6; i++)
+   {
+      unsigned char *t = p + 132 + i * 12;
+      unsigned at      = 132 + 6 * 12 + (i < 3 ? i : 3) * 20;
+
+      memcpy(t, tags[i], 4);
+      put32_be(t + 4, at);
+      put32_be(t + 8, i < 3 ? 20 : 14);
+      if (i < 3)
+      {
+         memcpy(p + at, "XYZ ", 4);
+         for (k = 0; k < 3; k++)
+            put32_be(p + at + 8 + k * 4, xyz[i][k]);
+      }
+      else
+      {
+         memcpy(p + at, "curv", 4);
+         put32_be(p + at + 8, 1);
+         p[at + 12] = 1;               /* gamma 1.0 */
+      }
+   }
+}
+
+static unsigned put_bits(unsigned char *p, unsigned at, unsigned long v,
+      unsigned count)
+{
+   for (; count; count--, at++, v >>= 1)
+      p[at >> 3] |= (unsigned char)((v & 1) << (at & 7));
+   return at;
+}
+
+/* 256x240, lossless, every code of one symbol: no pixel takes a bit. */
+static int write_webp(int profile)
+{
+   unsigned char file[12 + 18 + 8 + ICC_SIZE + 8 + 32];
+   unsigned char *p = file + 12;
+   unsigned at      = 0;
+   unsigned i;
+   FILE *f;
+
+   memset(file, 0, sizeof(file));
+   memcpy(file, "RIFF", 4);
+   memcpy(file + 8, "WEBP", 4);
+   if (profile)
+   {
+      memcpy(p, "VP8X", 4);
+      put32(p + 4, 10);
+      p[8]  = 0x20;
+      p[12] = WIDTH - 1;
+      p[15] = HEIGHT - 1;
+      p    += 18;
+      memcpy(p, "ICCP", 4);
+      put32(p + 4, ICC_SIZE);
+      make_icc(p + 8);
+      p    += 8 + ICC_SIZE;
+   }
+   memcpy(p, "VP8L", 4);
+   put32(p + 4, 32);
+   p   += 8;
+   p[0] = 0x2F;
+   at   = put_bits(p + 1, at, WIDTH - 1, 14);
+   at   = put_bits(p + 1, at, HEIGHT - 1, 14);
+   at   = put_bits(p + 1, at, 0, 4 + 3);  /* no transform, cache, groups */
+   for (i = 0; i < 4; i++)                /* green, red, blue, alpha */
+   {
+      static const unsigned shift[4] = { 8, 16, 0, 24 };
+
+      at = put_bits(p + 1, at, 5, 3);
+      at = put_bits(p + 1, at,
+            ((0xFF000000UL | IMAGE) >> shift[i]) & 0xFF, 8);
+   }
+   put_bits(p + 1, at, 1, 4);             /* distance */
+   p += 32;
+   put32(file + 4, (unsigned long)(p - file) - 8);
+
+   f = fopen(PACK_WEBP, "wb");
+   if (!f)
+      return 0;
+   fwrite(file, 1, (size_t)(p - file), f);
+   return fclose(f) == 0;
+}
+
+static int test_webp(void)
+{
+   int profile;
+   int bad = 0;
+
+   for (profile = 0; profile < 2; profile++)
+   {
+      if (!write_rom(0, 100, 1) || !write_pack("<background>a.webp,1\n")
+            || !write_webp(profile) || !start_game())
+         return 1;
+      run_frames(6);
+      stop_game();
+      if (picture[0] != IMAGE)
+      {
+         printf("FAIL: webp: %s a profile it shows %06lx, not %06lx\n",
+               profile ? "with" : "without", picture[0], IMAGE);
+         bad = 1;
+      }
+   }
+   return bad;
+}
+
 /* A second of one level, 0x1234 to the left and -0x1234 to the right,
  * after a chunk of notes if list is set. */
 static int write_wav(unsigned channels, unsigned long size, unsigned list)
@@ -1112,6 +1243,7 @@ int main(int argc, char **argv)
    fail += test_lent();
    fail += test_malformed();
    fail += test_png();
+   fail += test_webp();
    fail += test_wav();
    remove_files();
    printf("%s\n", fail ? "FAIL" : "PASS");
