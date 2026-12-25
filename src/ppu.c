@@ -62,8 +62,20 @@ static void RefreshSprites(void);
 static void CopySprites(uint8_t *target);
 
 static void Fixit1(void);
-static uint32_t ppulut1[256];
-static uint32_t ppulut2[256];
+/* One block, so that a loop gets at all of it from one address: the pixels
+ * of a byte of either plane, 4 bits for each, the colours of every pair of
+ * background pixels, made from the palette when it has changed, and those of
+ * every four with the same attribute (4 bits of either plane), made once it
+ * has stayed the same for a line */
+static struct {
+	uint32_t lut1[256];
+	uint32_t lut2[256];
+	uint8_t pairs[256][2];
+	uint8_t fours[4][256][4];
+} bg;
+#define ppulut1  bg.lut1
+#define ppulut2  bg.lut2
+#define bg_pairs bg.pairs
 static uint32_t ppulut3[128];
 
 static void makeppulut(void) {
@@ -438,10 +450,214 @@ static void CheckSpriteHit(int p) {
  */
 static int spork = 0;
 
+static uint8_t bg_pairs_pal[16];
+static uint8_t bg_fours_made;
+
+static void MakeBGPairs(void) {
+	int x;
+
+	memcpy(bg_pairs_pal, PALRAM, sizeof(bg_pairs_pal));
+	for (x = 0; x < 256; x++) {
+		bg_pairs[x][0] = PALRAM[x & 0xF];
+		bg_pairs[x][1] = PALRAM[x >> 4];
+	}
+	bg_fours_made = 0;
+}
+
+static void MakeBGFours(void) {
+	int attr, x, i;
+
+	for (attr = 0; attr < 4; attr++)
+		for (x = 0; x < 256; x++)
+			for (i = 0; i < 4; i++)
+				bg.fours[attr][x][i] = bg_pairs_pal[attr * 4 + ((x >> (7 - i)) & 1)
+						+ ((x >> (3 - i)) & 1) * 2];
+	bg_fours_made = 1;
+}
+
+/* Eight pixels, the first in the lowest bits */
+static INLINE void PutPixels(uint8_t *P, uint32_t pixdata) {
+	memcpy(P + 0, bg_pairs[ pixdata        & 0xFF], 2);
+	memcpy(P + 2, bg_pairs[(pixdata >>  8) & 0xFF], 2);
+	memcpy(P + 4, bg_pairs[(pixdata >> 16) & 0xFF], 2);
+	memcpy(P + 6, bg_pairs[ pixdata >> 24        ], 2);
+}
+
+/* What the background has fetched and not put out yet: its last 16 bits of
+ * each plane and their attributes, or with bg_packed set, its last two
+ * tiles as 8 pixels of 4 bits. */
+static uint32_t pshift[2];
+static uint32_t atlatch;
+static uint32_t bg_tiles[2];
+static uint8_t bg_packed;
+
+static void PackBG(void) {
+	int x;
+
+	for (x = 0; x < 2; x++) {
+		int s = 8 - x * 8;
+		bg_tiles[x] = ppulut1[(pshift[0] >> s) & 0xFF] | ppulut2[(pshift[1] >> s) & 0xFF]
+				| ((atlatch >> (x * 2)) & 3) * 0x44444444u;
+	}
+	bg_packed = 1;
+}
+
+static void UnpackBG(void) {
+	int x, i;
+
+	pshift[0] = pshift[1] = 0;
+	for (x = 0; x < 2; x++)
+		for (i = 0; i < 32; i += 4) {
+			pshift[0] = (pshift[0] << 1) | ((bg_tiles[x] >> i) & 1);
+			pshift[1] = (pshift[1] << 1) | ((bg_tiles[x] >> (i + 1)) & 1);
+		}
+	atlatch = ((bg_tiles[0] >> 2) & 3) | (((bg_tiles[1] >> 2) & 3) << 2);
+	bg_packed = 0;
+}
+
+/* The loop of pputile.h for boards that don't watch what is fetched, or
+ * fetch it from elsewhere */
+static uint8_t *PlainTiles(uint8_t *P, int first, int last, uint32_t vofs, uint32_t *addr) {
+	uint32_t ra       = *addr;
+	const uint8_t *nt = vnapage[(ra >> 10) & 3] + (ra & 0x3E0);
+	/* from there to the row's attributes */
+	const int at_row  = 0x3C0 + ((ra & 0x380) >> 4) - (int)(ra & 0x3E0);
+	const int at_y    = (ra & 0x40) >> 4;
+	const int xo      = XOffset * 4;
+	const int fine_y  = vofs & 7;
+	const uint8_t *pages[4];
+	uint32_t older, newer, attr;
+	int col = ra & 0x1F;
+	int x;
+
+	if (!bg_packed)
+		PackBG();
+	older = bg_tiles[0];
+	newer = bg_tiles[1];
+	for (x = 0; x < 4; x++)
+		pages[x] = VPage[(vofs >> 10) + x] + (vofs & 0x1000) + x * 0x400 + fine_y;
+	attr = ((nt[at_row + (col >> 2)] >> (at_y + (col & 2))) & 3) * 0x44444444u;
+
+	for (; first < last; first++) {
+		uint32_t name    = nt[col];
+		const uint8_t *C = pages[name >> 6] + (name & 0x3F) * 16;
+		uint32_t tile    = ppulut1[C[0]] | ppulut2[C[8]] | attr;
+
+		if (first >= 2) {
+			PutPixels(P, (older >> xo) | ((newer << (28 - xo)) << 4));
+			P += 8;
+		}
+		older = newer;
+		newer = tile;
+
+		if (!(++col & 1)) {
+			if (col == 32) {
+				col = 0;
+				ra ^= 0x400;
+				nt = vnapage[(ra >> 10) & 3] + (ra & 0x3E0);
+			}
+			attr = ((nt[at_row + (col >> 2)] >> (at_y + (col & 2))) & 3) * 0x44444444u;
+		}
+	}
+
+	bg_tiles[0] = older;
+	bg_tiles[1] = newer;
+	*addr = (ra & ~0x1Fu) | col;
+	return P;
+}
+
+/* One row of a tile. pages have the row's address in them. */
+#define PUT_TILE(out, name) {							\
+	const uint32_t n = name;							\
+	const uint8_t *C = pages[n >> 6] + n * 16;			\
+	const uint32_t lo = C[0], hi = C[8];				\
+	memcpy((out),     fours[(lo & 0xF0) | (hi >> 4)], 4);				\
+	memcpy((out) + 4, fours[((lo << 4) & 0xF0) | (hi & 0x0F)], 4);	\
+}
+#define ATTR() ((at[col >> 2] >> (at_y + (col & 2))) & 3)
+#define ATTR_FOURS() bg.fours[ATTR()]
+
+/* The same, from any tile but the first two to the end of the line: each
+ * tile goes where it ends up, a fine scroll to the left of its place. */
+static NOINLINE uint8_t *RestOfTiles(uint8_t *P, int first, uint32_t vofs, uint32_t *addr) {
+	uint32_t ra       = *addr;
+	const uint8_t *nt = vnapage[(ra >> 10) & 3];
+	const uint8_t *at = nt + 0x3C0 + ((ra & 0x380) >> 4);
+	const int at_y    = (ra & 0x40) >> 4;
+	const int xo      = XOffset;
+	const uint8_t (*fours)[4];
+	const uint8_t *pages[4];
+	uint8_t *out      = P + 16 - xo;
+	uint8_t *end      = P + (34 - first) * 8;
+	uint8_t last[8];
+	int col           = ra & 0x1F;
+	int x;
+
+	PutPixels(P, (bg_tiles[0] >> (xo * 4)) | ((bg_tiles[1] << (28 - xo * 4)) << 4));
+	PutPixels(P + 8 - xo, bg_tiles[1]);
+	for (x = 0; x < 4; x++)
+		pages[x] = VPage[(vofs >> 10) + x] + vofs;
+	nt += ra & 0x3E0;
+
+	/* The last whole tile ends a fine scroll before the end of the line. */
+	end -= xo;
+	if ((col & 1) && out < end) {
+		fours = ATTR_FOURS();
+		PUT_TILE(out, nt[col]);
+		out += 8;
+		if (++col == 32)
+			goto wrap;
+	}
+	for (;;) {
+		while (col < 32 && out + 8 < end) {
+			fours = ATTR_FOURS();
+			PUT_TILE(out, nt[col]);
+			PUT_TILE(out + 8, nt[col + 1]);
+			out += 16;
+			col += 2;
+		}
+		if (col < 32)
+			break;
+wrap:
+		col = 0;
+		ra ^= 0x400;
+		nt = vnapage[(ra >> 10) & 3];
+		at = nt + 0x3C0 + ((ra & 0x380) >> 4);
+		nt += ra & 0x3E0;
+	}
+
+	fours = ATTR_FOURS();
+	if (out < end) {
+		PUT_TILE(out, nt[col]);
+		col++;
+	}
+
+	/* Of the 33rd tile only the scroll's part shows, and none of the 34th.
+	 * Both are still there if the picture is off when the next line starts,
+	 * and is turned on in the middle of it. */
+	for (x = 0; x < 2; x++) {
+		const uint32_t n = nt[col];
+		const uint8_t *C = pages[n >> 6] + n * 16;
+
+		bg_tiles[x] = ppulut1[C[0]] | ppulut2[C[8]] | ATTR() * 0x44444444u;
+		if (++col == 32) {
+			col = 0;
+			ra ^= 0x400;
+			nt = vnapage[(ra >> 10) & 3];
+			at = nt + 0x3C0 + ((ra & 0x380) >> 4);
+			nt += ra & 0x3E0;
+		}
+	}
+	PutPixels(last, bg_tiles[0]);
+	for (x = 0; x < xo; x++)
+		end[x] = last[x];
+
+	*addr = (ra & ~0x1Fu) | col;
+	return end + xo;
+}
+
 /* lasttile is really "second to last tile." */
 static void FASTAPASS(1) RefreshLine(int lastpixel) {
-	static uint32_t pshift[2];
-	static uint32_t atlatch;
 	uint32_t smorkus = RefreshAddr;
 
 	#define RefreshAddr smorkus
@@ -505,6 +721,33 @@ static void FASTAPASS(1) RefreshLine(int lastpixel) {
 	Pal[4] |= 64;
 	Pal[8] |= 64;
 	Pal[0xC] |= 64;
+
+	if (memcmp(bg_pairs_pal, PALRAM, sizeof(bg_pairs_pal)))
+		MakeBGPairs();
+	else if (!bg_fours_made)
+		MakeBGFours();
+
+#ifdef HAVE_HDPACK
+	if (!MMC5Hack && !PPU_hook && !PEC586Hack && !hdnes_active)
+#else
+	if (!MMC5Hack && !PPU_hook && !PEC586Hack)
+#endif
+	{
+		int next = firsttile;
+
+		if (lasttile == 34 && next <= 32 && bg_fours_made) {
+			if (next < 2) {
+				P    = PlainTiles(P, next, 2, vofs, &smorkus);
+				next = 2;
+			} else if (!bg_packed)
+				PackBG();
+			P = RestOfTiles(P, next, vofs, &smorkus);
+		} else
+			P = PlainTiles(P, next, lasttile, vofs, &smorkus);
+		goto drawn;
+	}
+	if (bg_packed)
+		UnpackBG();
 
 	/* This high-level graphics MMC5 emulation code was written for MMC5 carts in "CL" mode.
 	 * It's probably not totally correct for carts in "SL" mode.
@@ -581,6 +824,8 @@ static void FASTAPASS(1) RefreshLine(int lastpixel) {
 
 #undef vofs
 #undef RefreshAddr
+
+drawn:
 
 	/* Reverse changes made before. */
 	Pal[0] &= 63;

@@ -51,6 +51,16 @@
 #endif
 #endif
 
+#ifndef NOINLINE
+#if defined(_MSC_VER) && _MSC_VER >= 1300
+#define NOINLINE __declspec(noinline)
+#elif defined(__GNUC__)
+#define NOINLINE __attribute__((noinline))
+#else
+#define NOINLINE
+#endif
+#endif
+
 #ifdef __GNUC__
 	#ifdef C80x86
 		#define FASTAPASS(x) __attribute__((regparm(x)))
