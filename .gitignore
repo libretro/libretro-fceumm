@@ -21,6 +21,9 @@ runahead_state_test.nes
 input_state
 input_state.exe
 input_state_test.nes
+video_out
+video_out.exe
+video_out_test.nes
 cheats
 cheats.exe
 cheats_test.nes

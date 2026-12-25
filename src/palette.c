@@ -93,20 +93,16 @@ static void ApplyDeemphasisComplete(pal *pal512) {
 	}
 }
 
-void FCEUI_SetPaletteArray(uint8_t *data, int nEntries) {
-	if (!data || !nEntries)
-		palette_user_available = false;
-	else {
+void FCEU_SetUserPalette(const unsigned *colors) {
+	palette_user_available = colors != NULL;
+	if (colors) {
 		int x;
-		palette_user_available = true;
-		for (x = 0; x < nEntries; x++) {
-			palette_user[x].r = *((uint8_t*)data + x + x + x);
-			palette_user[x].g = *((uint8_t*)data + x + x + x + 1);
-			palette_user[x].b = *((uint8_t*)data + x + x + x + 2);
+		for (x = 0; x < 64; x++) {
+			palette_user[x].r = (uint8_t)(colors[x] >> 16);
+			palette_user[x].g = (uint8_t)(colors[x] >> 8);
+			palette_user[x].b = (uint8_t)colors[x];
 		}
-		if (nEntries != 512) {
-			ApplyDeemphasisComplete(palette_user);
-		}
+		ApplyDeemphasisComplete(palette_user);
 	}
 	FCEU_ResetPalette();
 }
@@ -169,7 +165,6 @@ void SetNESDeemph(uint8_t d, int force) {
 }
 
 void FCEU_LoadGamePalette(void) {
-	uint8_t ptmp[64 * 8 * 3];
 	RFILE *fp = NULL;
 	char *fn = NULL;
 
@@ -183,19 +178,15 @@ void FCEU_LoadGamePalette(void) {
 				RETRO_VFS_FILE_ACCESS_HINT_NONE);
 
 	if (fp) {
-		int x;
-		int ssize = filestream_get_size(fp);
-		int nEntries = ssize / 3;
-		filestream_read(fp, ptmp, ssize);
+		/* 64 colours, or 512 with those of every emphasis. */
+		int64_t size = filestream_read(fp, palette_game, sizeof(palette_game));
 		filestream_close(fp);
-		for (x = 0; x < nEntries; x++) {
-			palette_game[x].r = ptmp[x + x + x];
-			palette_game[x].g = ptmp[x + x + x + 1];
-			palette_game[x].b = ptmp[x + x + x + 2];
-		}
-		if (nEntries != 512)
-			ApplyDeemphasisComplete(palette_game);
-		palette_game_available = true;
+		if (size >= 64 * (int64_t)sizeof(pal)) {
+			if (size < (int64_t)sizeof(palette_game))
+				ApplyDeemphasisComplete(palette_game);
+			palette_game_available = true;
+		} else
+			FCEU_PrintError(" nes.pal has fewer than 64 colours.\n");
 	}
 	free(fn);
 }

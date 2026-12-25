@@ -124,11 +124,6 @@ void FCEUI_SetRenderedLines(int ntscf, int ntscl, int palf, int pall);
    in this directory. */
 void FCEUI_SetBaseDirectory(const char *dir);
 
-/* Tells FCE Ultra to copy the palette data pointed to by pal and use it.
-   Data pointed to by pal needs to be 64*3 bytes in length.
-*/
-void FCEUI_SetPaletteArray(uint8_t *data, int nEntries);
-
 /* Sets up sound code to render sound at the specified rate, in samples
    per second.  Only sample rates of 44100, 48000, and 96000 are currently
    supported.

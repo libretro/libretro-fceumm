@@ -475,7 +475,6 @@ static void FCEUD_SoundToggle (void)
 static uint8_t external_palette_exist = false;
 
 /* table for currently loaded palette */
-static uint8_t base_palette[192];
 
 struct st_palettes {
    char name[32];
@@ -1318,8 +1317,15 @@ static void NTSCFilter_Init(void)
 
 static void NTSCFilter_Setup(void)
 {
+   if (!use_ntsc)
+      return;
    if (ntsc_video_out == NULL)
       NTSCFilter_Init();
+   if (ntsc_video_out == NULL)
+   {
+      use_ntsc = NTSC_NONE;
+      return;
+   }
 
    switch (use_ntsc) {
    case NTSC_COMPOSITE:
@@ -2001,9 +2007,10 @@ static void retro_set_custom_palette(void)
    palette_game_available = 0;
    use_raw_palette = false;
 
-   /* VS UNISystem uses internal palette presets regardless of options */
-   if (GameInfo->type == GIT_VSUNI)
-      FCEU_ResetPalette();
+   /* VS UNISystem uses internal palette presets regardless of options,
+    * and the NSF player its own colours */
+   if (GameInfo->type == GIT_VSUNI || GameInfo->type == GIT_NSF)
+      FCEU_SetUserPalette(NULL);
 
    /* Reset and choose between default internal or external custom palette */
    else if (current_palette == PAL_DEFAULT || current_palette == PAL_CUSTOM)
@@ -2012,9 +2019,9 @@ static void retro_set_custom_palette(void)
 
       /* if palette_game_available is set to 1, external palette
        * is loaded, else it will load default NES palette.
-       * FCEUI_SetPaletteArray() both resets the palette array to
+       * FCEU_SetUserPalette() both resets the palette array to
        * internal default palette and then chooses which one to use. */
-      FCEUI_SetPaletteArray( NULL, 0 );
+      FCEU_SetUserPalette(NULL);
    }
 
    /* setup raw palette */
@@ -2042,17 +2049,7 @@ static void retro_set_custom_palette(void)
 
    /* setup palette presets */
    else
-   {
-      unsigned *palette_data = palettes[current_palette].data;
-      for ( i = 0; i < 64; i++ )
-      {
-         unsigned data = palette_data[i];
-         base_palette[ i * 3 + 0 ] = ( data >> 16 ) & 0xff; /* red */
-         base_palette[ i * 3 + 1 ] = ( data >>  8 ) & 0xff; /* green */
-         base_palette[ i * 3 + 2 ] = ( data >>  0 ) & 0xff; /* blue */
-      }
-      FCEUI_SetPaletteArray( base_palette, 64 );
-   }
+      FCEU_SetUserPalette(palettes[current_palette].data);
 }
 
 /* Set variables for NTSC(1) / PAL(2) / Dendy(3)
@@ -2248,7 +2245,7 @@ static void check_variables(bool startup)
       if (use_ntsc != orig_value)
       {
          ResetPalette();
-         audio_video_updated = 2;
+         audio_video_updated |= 2;
       }
    }
 #endif /* HAVE_NTSC_FILTER */
@@ -2314,7 +2311,7 @@ static void check_variables(bool startup)
 
       if (current_palette != orig_value)
       {
-         audio_video_updated = 1;
+         audio_video_updated |= 1;
          ResetPalette();
       }
    }
@@ -2459,7 +2456,7 @@ static void check_variables(bool startup)
          crop_overscan_v_bottom = (newval == true ? 8 : 0);
 
          crop_overscan = newval;
-         audio_video_updated = 1;
+         audio_video_updated |= 1;
       }
    }
 #else
@@ -2471,7 +2468,7 @@ static void check_variables(bool startup)
       if (newval != crop_overscan_h_left)
       {
          crop_overscan_h_left = newval;
-         audio_video_updated = 1;
+         audio_video_updated |= 1;
       }
    }
 
@@ -2483,7 +2480,7 @@ static void check_variables(bool startup)
       if (newval != crop_overscan_h_right)
       {
          crop_overscan_h_right = newval;
-         audio_video_updated = 1;
+         audio_video_updated |= 1;
       }
    }
 
@@ -2495,7 +2492,7 @@ static void check_variables(bool startup)
       if (newval != crop_overscan_v_top)
       {
          crop_overscan_v_top = newval;
-         audio_video_updated = 1;
+         audio_video_updated |= 1;
       }
    }
 
@@ -2507,7 +2504,7 @@ static void check_variables(bool startup)
       if (newval != crop_overscan_v_bottom)
       {
          crop_overscan_v_bottom = newval;
-         audio_video_updated = 1;
+         audio_video_updated |= 1;
       }
    }
 #endif
@@ -2525,7 +2522,7 @@ static void check_variables(bool startup)
         aspect_ratio_par = 3;
       }
      if (aspect_ratio_par != oldval)
-       audio_video_updated = 1;
+       audio_video_updated |= 1;
    }
 
    var.key = "fceumm_turbo_enable";
@@ -2567,7 +2564,7 @@ static void check_variables(bool startup)
       if (opt_region != oldval)
       {
          FCEUD_RegionOverride(opt_region);
-         audio_video_updated = 2;
+         audio_video_updated |= 2;
       }
    }
 
@@ -2608,7 +2605,7 @@ static void check_variables(bool startup)
       {
          sndsamplerate = newrate;
          FCEUI_Sound(sndsamplerate);
-         audio_video_updated = 2;
+         audio_video_updated |= 2;
       }
    }
 
@@ -2685,7 +2682,7 @@ static void check_variables(bool startup)
    }
 
    if ((stereo_filter_updated ||
-         (audio_video_updated == 2)) && !startup)
+         (audio_video_updated & 2)) && !startup)
       stereo_filter_init();
 
    var.key = "fceumm_sndvolume";
@@ -2701,7 +2698,7 @@ static void check_variables(bool startup)
    {
       struct retro_system_av_info av_info;
       retro_get_system_av_info(&av_info);
-      if (audio_video_updated == 2)
+      if (audio_video_updated & 2)
          environ_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &av_info);
       else
          environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &av_info);
@@ -3226,6 +3223,29 @@ static void FCEUD_Update(uint8_t *XBuf, int32_t *Buffer, int Count)
 {
 }
 
+#if !defined(PSP) && !defined(RENDER_GSKIT_PS2)
+/* The frontend's own buffer when it lends one that fits, or else 'own'.
+ * 'pitch' is that of 'own', in bytes, and becomes that of the result. */
+static INLINE bpp_t *get_framebuffer(bpp_t *own, unsigned width, unsigned height,
+      unsigned *pitch)
+{
+   struct retro_framebuffer fb = {0};
+
+   fb.width        = width;
+   fb.height       = height;
+   fb.access_flags = RETRO_MEMORY_ACCESS_WRITE;
+   if (environ_cb(RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER, &fb)
+         && fb.format == active_pixformat
+         && fb.data
+         && (fb.pitch % sizeof(bpp_t)) == 0)
+   {
+      *pitch = fb.pitch;
+      return (bpp_t *)fb.data;
+   }
+   return own;
+}
+#endif
+
 static void retro_run_blit(uint8_t *gfx)
 {
 #ifdef PSP
@@ -3326,27 +3346,30 @@ static void retro_run_blit(uint8_t *gfx)
       if (ntsc_setup.merge_fields)
          burst_phase = 0;
 
-      nes_ntsc_blit(&nes_ntsc, (NES_NTSC_IN_T const*)gfx, (NES_NTSC_IN_T *)XDBuf,
-          NES_WIDTH, burst_phase, NES_WIDTH, NES_HEIGHT,
-          ntsc_video_out, NES_NTSC_WIDTH * sizeof(bpp_t));
-
       width    = NES_WIDTH - crop_overscan_h_left - crop_overscan_h_right;
-      width    = NES_NTSC_OUT_WIDTH(width);
       height   = NES_HEIGHT - crop_overscan_v_top - crop_overscan_v_bottom;
       pitch    = NES_NTSC_WIDTH * sizeof(bpp_t);
 
-      /* Pass ntsc_video_out directly to the frontend with the wider
-       * source pitch instead of memcpy'ing into a tightly-packed
-       * fceu_video_out. video_cb's pitch parameter already lets the
-       * frontend skip past the unused right margin per scanline; the
-       * memcpy was redundant. Saves ~580 KB per frame at 32 bpp full
-       * NES_NTSC_OUT_WIDTH * NES_HEIGHT - i.e. ~35 MB/s of bandwidth
-       * at 60 fps. */
       {
-         int32_t h_offset = (crop_overscan_h_left ? NES_NTSC_OUT_WIDTH(crop_overscan_h_left) : 0);
-         int32_t v_offset = crop_overscan_v_top;
-         const bpp_t *in = ntsc_video_out + h_offset + NES_NTSC_WIDTH * v_offset;
-         video_cb(in, width, height, pitch);
+         /* Only the rows that are shown are filtered; each is one step
+          * of the burst phase after the row above it. The filter needs
+          * whole rows, so the frontend's buffer takes the picture when
+          * no columns are cropped. */
+         size_t v_offset = (size_t)crop_overscan_v_top * NES_WIDTH;
+         bpp_t *target   = ntsc_video_out;
+
+         if (width == NES_WIDTH)
+            target = get_framebuffer(target, NES_NTSC_OUT_WIDTH(NES_WIDTH),
+                  height, &pitch);
+
+         nes_ntsc_blit(&nes_ntsc, (NES_NTSC_IN_T const*)(gfx + v_offset),
+             (NES_NTSC_IN_T const*)(XDBuf + v_offset), NES_WIDTH,
+             (burst_phase + crop_overscan_v_top) % nes_ntsc_burst_count,
+             NES_WIDTH, height, target, pitch);
+
+         if (crop_overscan_h_left)
+            target += NES_NTSC_OUT_WIDTH(crop_overscan_h_left);
+         video_cb(target, NES_NTSC_OUT_WIDTH(width), height, pitch);
       }
    }
    else
@@ -3358,26 +3381,11 @@ static void retro_run_blit(uint8_t *gfx)
       gfx    += (crop_overscan_v_top * 256) + crop_overscan_h_left;
 
       {
-         /* Try GET_CURRENT_SOFTWARE_FRAMEBUFFER for zero-copy: if the
-          * frontend can hand us its own scanout buffer, we write the
-          * pixel-format conversion directly into it and skip a round
-          * trip through fceu_video_out. */
-         struct retro_framebuffer fb = {0};
-         bpp_t *target = fceu_video_out;
-         size_t target_stride = (size_t)width;  /* in pixels */
-
-         fb.width  = width;
-         fb.height = height;
-         fb.access_flags = RETRO_MEMORY_ACCESS_WRITE;
-         if (environ_cb(RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER, &fb)
-               && fb.format == active_pixformat
-               && fb.data
-               && (fb.pitch % sizeof(bpp_t)) == 0)
-         {
-            target        = (bpp_t *)fb.data;
-            target_stride = fb.pitch / sizeof(bpp_t);
-            pitch         = fb.pitch;
-         }
+         /* Zero-copy when the frontend can hand us its own scanout
+          * buffer: the pixel-format conversion is written directly
+          * into it. */
+         bpp_t *target        = get_framebuffer(fceu_video_out, width, height, &pitch);
+         size_t target_stride = pitch / sizeof(bpp_t);  /* in pixels */
 
          /* The PPU writes one colour_emphasis value across each
           * scanline of XDBuf (ppu.c DoLine), so the palette is picked
@@ -4172,25 +4180,19 @@ bool retro_load_game(const struct retro_game_info *info)
    fceu_video_out = (uint16_t*)linearMemAlign(256 * 240 * sizeof(uint16_t), 128);
 #elif !defined(PSP)
 
-#ifdef HAVE_NTSC_FILTER
-#define FB_WIDTH NES_NTSC_WIDTH
-#define FB_HEIGHT NES_HEIGHT
-#else /* !HAVE_NTSC_FILTER */
-#define FB_WIDTH NES_WIDTH
-#define FB_HEIGHT NES_HEIGHT
-#endif
-
 #if defined(PS2)
-   fceu_video_out = (uint8_t*)malloc(FB_WIDTH * FB_HEIGHT * sizeof(uint8_t));
+   fceu_video_out = (uint8_t*)malloc(NES_WIDTH * NES_HEIGHT * sizeof(uint8_t));
 #else
-   fceu_video_out = (bpp_t*)malloc(FB_WIDTH * FB_HEIGHT * sizeof(bpp_t));
+   fceu_video_out = (bpp_t*)malloc(NES_WIDTH * NES_HEIGHT * sizeof(bpp_t));
 #endif
+#endif
+#if !defined(PSP)
+   if (!fceu_video_out)
+      return false;
 #endif
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system_dir) && system_dir)
       FCEUI_SetBaseDirectory(system_dir);
-
-   memset(base_palette, 0, sizeof(base_palette));
 
    FCEUI_Initialize();
 
