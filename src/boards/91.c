@@ -33,6 +33,8 @@ static uint8_t IRQCount, IRQa;
 static uint8_t submapper;
 static uint8_t outerbank;
 static uint8_t mirr;
+static uint16_t IRQLatch;	/* submapper 1 */
+static int32_t IRQClocks;
 
 static SFORMAT StateRegs[] =
 {
@@ -42,6 +44,13 @@ static SFORMAT StateRegs[] =
 	{ &IRQCount, 1, "IRQC" },
 	{ &outerbank, 1, "BLOK" },
 	{ &mirr, 1, "MIRR" },
+	{ 0 }
+};
+
+static SFORMAT StateRegs1[] =
+{
+	{ &IRQLatch, 2 | FCEUSTATE_RLSB, "IRQL" },
+	{ &IRQClocks, 4 | FCEUSTATE_RLSB, "IRQK" },
 	{ 0 }
 };
 
@@ -56,8 +65,10 @@ static void Sync(void) {
 	setchr2(0x1000, cregs[2] | (outerbank & 1) << 8);
 	setchr2(0x1800, cregs[3] | (outerbank & 1) << 8);
 
-	if (submapper == 1)
+	if (submapper == 1) {
+		setprg16(0xc000, ~0);
 		setmirror(mirr ^ 1);
+	}
 }
 
 static DECLFW(M91Write0) {
@@ -67,12 +78,23 @@ static DECLFW(M91Write0) {
 	case 2:
 	case 3: cregs[A & 3] = V; Sync(); break;
 	case 4:
-	case 5: mirr = V & 1; Sync(); break;
+	case 5: mirr = ~A & 1; Sync(); break;
+	case 6: IRQLatch = (IRQLatch & 0xFF00) | V; break;
+	case 7: IRQLatch = (IRQLatch & 0x00FF) | (V << 8); break;
 	default: /*FCEU_printf("A:%04x V:%02x\n", A, V);*/ break;
 	}
 }
 
 static DECLFW(M91Write1) {
+	if (submapper == 1) {
+		switch (A & 7) {
+		case 0:
+		case 1: pregs[A & 1] = V; Sync(); break;
+		case 6: IRQa = 0; X6502_IRQEnd(FCEU_IQEXT); break;
+		case 7: IRQa = 1; IRQClocks = IRQLatch * 4; X6502_IRQEnd(FCEU_IQEXT); break;
+		}
+		return;
+	}
 	switch (A & 3) {
 	case 0:
 	case 1: pregs[A & 1] = V; Sync(); break;
@@ -88,17 +110,30 @@ static DECLFW(M91Write2) {
 
 static void M91Power(void) {
 	FCEUSS_ClearRegs(StateRegs);
+	FCEUSS_ClearRegs(StateRegs1);
 	Sync();
 	SetReadHandler(0x8000, 0xffff, CartBR);
 	SetWriteHandler(0x6000, 0x6fff, M91Write0);
 	SetWriteHandler(0x7000, 0x7fff, M91Write1);
-	SetWriteHandler(0x8000, 0x9fff, M91Write2);
+	if (submapper != 1)
+		SetWriteHandler(0x8000, 0x9fff, M91Write2);
 }
 
 static void M91IRQHook(void) {
 	if (IRQCount < 8 && IRQa) {
 		IRQCount++;
 		if (IRQCount >= 8) {
+			X6502_IRQBegin(FCEU_IQEXT);
+		}
+	}
+}
+
+/* counts down by five in every four cycles */
+static void FP_FASTAPASS(1) M91IRQCPUHook(int a) {
+	if (IRQa) {
+		IRQClocks -= a * 5;
+		if (IRQClocks <= 0) {
+			IRQa = 0;
 			X6502_IRQBegin(FCEU_IQEXT);
 		}
 	}
@@ -113,7 +148,11 @@ void Mapper91_Init(CartInfo *info) {
 	/* Super Fighter III */
 	if (info->submapper == 1) submapper = info->submapper;
 	info->Power = M91Power;
-	GameHBIRQHook = M91IRQHook;
+	if (submapper == 1) {
+		MapIRQHook = M91IRQCPUHook;
+		AddExState(&StateRegs1, ~0, 0, 0);
+	} else
+		GameHBIRQHook = M91IRQHook;
 	GameStateRestore = StateRestore;
 	AddExState(&StateRegs, ~0, 0, 0);
 }

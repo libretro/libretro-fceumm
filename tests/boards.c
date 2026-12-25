@@ -180,7 +180,19 @@ static const case_t cases[] = {
       { 0x08, X, 0x1E, 0x1F }, { X, X, X, X, 0x20, X, X, X } },
    { "249: pattern 7, at another address", 249, -1, 16, 32,
       { { 0x5ABC, 7 }, { 0x8000, 2 }, { 0x8001, 0x04 }, { 0x8000, 6 }, { 0x8001, 0x02 } },
-      { 0x10, X, 0x1E, 0x1F }, { X, X, X, X, 0x20, X, X, X } }
+      { 0x10, X, 0x1E, 0x1F }, { X, X, X, X, 0x20, X, X, X } },
+   { "56: all four banks have a high bit", 56, -1, 16, 16,
+      { { 0xE000, 0x1 }, { 0xF003, 0x5 }, { 0xF000, 0x0 }, { 0xE000, 0x2 }, { 0xF001, 0x16 }, { 0xE000, 0x0 } },
+      { 0, 0x16, 0x10, 0xF }, { X, X, X, X, X, X, X, X }, 0 },
+   { "91: the address selects mirroring", 91, 1, 16, 64,
+      { { 0x6004, 0 } },
+      { X, X, X, X }, { X, X, X, X, X, X, X, X }, HORIZONTAL },
+   { "91: no outer banks on one variant", 91, 1, 16, 64,
+      { { 0x7000, 0x2 }, { 0x8003, 0x0 } },
+      { 2, 0, 0x1E, 0x1F }, { X, X, X, X, X, X, X, X }, 0 },
+   { "117: mirroring changes at once", 117, -1, 16, 32,
+      { { 0xD000, 0x1 } },
+      { X, X, X, X }, { X, X, X, X, X, X, X, X }, HORIZONTAL }
 };
 
 /* The CHR register is not written by the game the state is loaded into. */
@@ -195,6 +207,10 @@ static const case_t mmc3a = { "", 12, 0, 16, 32,
    { { 0xC000, 0 }, { 0xC001, 0 }, { 0xE001, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X } };
 static const case_t mmc3  = { "", 4, -1, 16, 32,
    { { 0xC000, 0 }, { 0xC001, 0 }, { 0xE001, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X } };
+
+static const case_t m91 = { "91: an interrupt after a count", 91, 1, 16, 64,
+      { { 0x6007, 0x20 }, { 0x7006, 0 }, { 0x7007, 0 }, { 0x7002, 0 } },
+      { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
 
 /* ---- frontend ---- */
 
@@ -336,7 +352,7 @@ static int write_program(const case_t *t)
       op_abs(0xAD, 0x2007);
       op_abs(0x8D, RESULT + 5 + i * 2);
    }
-   if (t->writes[0].addr == 0xC000)             /* wait for an interrupt */
+   if (t == &m91 || t->writes[0].addr == 0xC000) /* wait for an interrupt */
    {
       store(0x2000, 0x08);
       store(0x2001, 0x18);
@@ -561,7 +577,11 @@ static void test_state(void)
 
 static void test_irq(void)
 {
-   int ok = play(&mmc3a) && !ram(IRQ_SEEN);
+   int ok = play(&m91) && ram(IRQ_SEEN);
+
+   c.unload_game();
+   check(ok, m91.name);
+   ok = play(&mmc3a) && !ram(IRQ_SEEN);
 
    c.unload_game();
    check(ok, "12: no interrupts with a latch of 0");

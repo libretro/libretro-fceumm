@@ -31,7 +31,7 @@
 
 #include "mapinc.h"
 
-static uint8_t reg[8], creg[8], mirr, cmd, IRQa = 0;
+static uint8_t reg[8], creg[8], high[4], mirr, cmd, IRQa = 0;
 static int32_t IRQCount, IRQLatch;
 static uint8_t KS7032;
 static uint8_t *WRAM = NULL;
@@ -51,18 +51,24 @@ static SFORMAT StateRegsKS202[] =
 {
 	{ creg, 8, "CREG" },
 	{ &mirr, 1, "MIRR" },
+	{ high, 4, "HIGH" },
 	{ 0 }
 };
 
 static void Sync(void) {
-	setprg8(0x8000, reg[0]);
-	setprg8(0xA000, reg[1]);
-	setprg8(0xC000, reg[2]);
-	setprg8(0xE000, ~0);
 	setchr8(0);
-	if (KS7032)
+	if (KS7032) {
 		setprg8(0x6000, reg[3]);
-	else {
+		setprg8(0x8000, reg[0]);
+		setprg8(0xA000, reg[1]);
+		setprg8(0xC000, reg[2]);
+		setprg8(0xE000, ~0);
+	} else {
+		/* the board adds a bit to each bank, the fixed one included */
+		setprg8(0x8000, (reg[0] & 0x0F) | high[0]);
+		setprg8(0xA000, (reg[1] & 0x0F) | high[1]);
+		setprg8(0xC000, (reg[2] & 0x0F) | high[2]);
+		setprg8(0xE000, 0x0F | high[3]);
 		setprg8r(0x10, 0x6000, 0);
 		setchr1(0x0000, creg[0]);
 		setchr1(0x0400, creg[1]);
@@ -83,7 +89,7 @@ static DECLFW(UNLKS7032Write) {
 	case 0x8000: IRQLatch = (IRQLatch & 0xFFF0) | (V & 0x0F); break;
 	case 0x9000: IRQLatch = (IRQLatch & 0xFF0F) | ((V & 0x0F) << 4); break;
 	case 0xA000: IRQLatch = (IRQLatch & 0xF0FF) | ((V & 0x0F) << 8); break;
-	case 0xB000: IRQLatch = (IRQLatch & 0x0FFF) | (V << 12); break;
+	case 0xB000: IRQLatch = (IRQLatch & 0x0FFF) | ((V & 0x0F) << 12); break;
 	case 0xC000:
 		IRQa = (V & 0xF);
 		if (IRQa)
@@ -94,15 +100,13 @@ static DECLFW(UNLKS7032Write) {
 	case 0xF000: {
 		uint8_t bank = (cmd - 1) & 7;
 		if (bank < 3)
-			reg[bank] = (reg[bank] & 0x10) | (V & 0x0F);
+			reg[bank] = V & 0x0F;
 		else if (bank < 4)
 			reg[bank] = V;
 		Sync();
 		switch (A & 0xFC00) {
 		case 0xF000:
-			A &= 3;
-			if (A < 3)
-				reg[bank] = (reg[bank] & 0x0F) | (V & 0x10);
+			high[A & 3] = V & 0x10;
 			Sync();
 			break;
 		case 0xF800:
@@ -131,6 +135,7 @@ static void FP_FASTAPASS(1) UNLSMB2JIRQHook(int a) {
 
 static void UNLKS7032Power(void) {
 	FCEUSS_ClearRegs(StateRegsKS7032);
+	memset(high, 0x10, sizeof(high));
 	Sync();
 	SetReadHandler(0x6000, 0x7FFF, CartBR);
 	SetReadHandler(0x8000, 0xFFFF, CartBR);
