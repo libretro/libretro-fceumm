@@ -35,9 +35,6 @@
 
 #define HD_MAX_SFX 16
 
-/* The one layout rwav reads. */
-#define HD_WAV_HEADER 44
-
 /* One audio file, loaded before play and shared by every track that
  * names it. WAV files, and any file played as SFX, are held as PCM that
  * the voices read in place; a file played only as BGM keeps its
@@ -150,29 +147,15 @@ static int hd_str_iends(const char *s, const char *suffix)
 static int hd_source_load_wav(hd_source *src, uint8_t *data,
       size_t size)
 {
-   /* Only the header is parsed, with one frame of samples. */
-   uint8_t head[HD_WAV_HEADER + 4];
    rwav_t wav;
-   uint32_t bytes;
 
-   memset(&wav, 0, sizeof(wav));
-   if (size >= sizeof(head))
-      memcpy(head, data, sizeof(head));
-   else
-      memset(head, 0, sizeof(head));
-   bytes = hd_get32(head + HD_WAV_HEADER - 4);
-   hd_put32(head + HD_WAV_HEADER - 4, 4);
-   if ((!head[22] && !head[23]) || bytes > size - HD_WAV_HEADER ||
-         rwav_load(&wav, head, sizeof(head)) != RWAV_ITERATE_DONE)
+   if (rwav_parse(&wav, data, size) != RWAV_ITERATE_DONE)
    {
       hd_log("Invalid WAV file: %s", src->path);
       return 0;
    }
-   rwav_free(&wav);
-   if (wav.bitspersample == 16)
-      bytes /= 2 * wav.numchannels;
-   if (wav.bitspersample != 16 || wav.numchannels > 2 || !wav.samplerate ||
-         !bytes)
+   if (wav.format != RWAV_FORMAT_PCM || wav.bitspersample != 16 ||
+         wav.numchannels > 2 || (uint32_t)wav.numsamples != wav.numsamples)
    {
       hd_log("Unsupported WAV format (need 16-bit mono/stereo): %s",
             src->path);
@@ -180,8 +163,8 @@ static int hd_source_load_wav(hd_source *src, uint8_t *data,
    }
 #ifdef MSB_FIRST
    {
-      uint8_t *raw = data + HD_WAV_HEADER;
-      size_t n     = (size_t)bytes * 2 * wav.numchannels;
+      uint8_t *raw = data + wav.dataoffset;
+      size_t n     = wav.subchunk2size;
       size_t k;
       for (k = 0; k < n; k += 2)
       {
@@ -192,8 +175,8 @@ static int hd_source_load_wav(hd_source *src, uint8_t *data,
    }
 #endif
    src->owned    = data;
-   src->pcm      = (const int16_t*)(data + HD_WAV_HEADER);
-   src->frames   = bytes;
+   src->pcm      = (const int16_t*)(data + wav.dataoffset);
+   src->frames   = (uint32_t)wav.numsamples;
    src->rate     = wav.samplerate;
    src->channels = wav.numchannels;
    return 1;

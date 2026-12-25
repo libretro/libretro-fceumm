@@ -1,7 +1,7 @@
 /* Copyright  (C) 2010-2020 The RetroArch team
  *
  * ---------------------------------------------------------------------------------------
- * The following license statement only applies to this file (memory_stream.h).
+ * The following license statement only applies to this file (crc32.h).
  * ---------------------------------------------------------------------------------------
  *
  * Permission is hereby granted, free of charge,
@@ -20,8 +20,8 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-#ifndef _LIBRETRO_SDK_FILE_MEMORY_STREAM_H
-#define _LIBRETRO_SDK_FILE_MEMORY_STREAM_H
+#ifndef _LIBRETRO_ENCODINGS_CRC32_H
+#define _LIBRETRO_ENCODINGS_CRC32_H
 
 #include <stdint.h>
 #include <stddef.h>
@@ -30,31 +30,31 @@
 
 RETRO_BEGIN_DECLS
 
-typedef struct memstream memstream_t;
+/**
+ * Computes a buffer's CRC32 checksum.
+ *
+ * @param crc The initial CRC32 value.
+ * @param buf The buffer to calculate the CRC32 checksum of.
+ * @param len The length of the data in \c buf.
+ * @return The CRC32 checksum of the given buffer.
+ */
+uint32_t encoding_crc32(uint32_t crc, const uint8_t *buf, size_t len);
 
-memstream_t *memstream_open(uint8_t *data, uint64_t size, unsigned writing);
+/* CRC32 of two concatenated buffers from their individual checksums.
+ * The second checksum must start at zero and cover exactly len bytes. */
+uint32_t encoding_crc32_combine(uint32_t first, uint32_t second, size_t len);
 
-void memstream_close(memstream_t *stream);
+/* Ogg page CRC: the same generator polynomial taken MSB-first
+ * (0x04C11DB7) rather than reflected, seeded with zero and with no
+ * final complement. Ogg specifies it that way, so it is not
+ * interchangeable with encoding_crc32() above. */
+uint32_t encoding_crc32_ogg(uint32_t crc, const uint8_t *buf, size_t len);
 
-uint64_t memstream_read(memstream_t *stream, void *data, uint64_t bytes);
-
-uint64_t memstream_write(memstream_t *stream, const void *data, uint64_t bytes);
-
-int memstream_getc(memstream_t *stream);
-
-void memstream_putc(memstream_t *stream, int c);
-
-char *memstream_gets(memstream_t *stream, char *s, size_t len);
-
-uint64_t memstream_pos(memstream_t *stream);
-
-uint64_t memstream_get_size(memstream_t *stream);
-
-void memstream_rewind(memstream_t *stream);
-
-int64_t memstream_seek(memstream_t *stream, int64_t offset, int whence);
-
-uint64_t memstream_get_ptr(memstream_t *stream);
+/* CRC-16/CCITT-FALSE: polynomial 0x1021 MSB-first, no final xor. The
+ * seed is the caller's; this variant is conventionally started at
+ * 0xFFFF. Sixteen bits and a different polynomial from either
+ * function above, so it is not interchangeable with them. */
+uint16_t encoding_crc16_ccitt(uint16_t crc, const uint8_t *buf, size_t len);
 
 RETRO_END_DECLS
 

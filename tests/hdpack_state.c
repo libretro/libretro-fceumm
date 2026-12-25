@@ -25,8 +25,11 @@
  *   lent       a buffer the frontend lends gets the picture that goes to
  *              the core's own one without, with lines cropped too, and
  *              one that is slow to read is not used
- *   wav        a WAV file plays at its level, on any byte order, and one
- *              with a header that makes no sense does no harm
+ *   png        a PNG image shows the colours it stores, whatever gamma it
+ *              names
+ *   wav        a WAV file plays at its level, on any byte order, with other
+ *              chunks before its samples too, as far as the file goes, and
+ *              one with a header that makes no sense does no harm
  *   malformed  packs with numbers far out of range, or missing, load and
  *              run, and what they place outside the picture stays there
  *
@@ -60,6 +63,7 @@
 #define PACK_GAME  PACK_DIR "/hdpack_state_test"
 #define PACK_FILE  PACK_GAME "/hires.txt"
 #define PACK_IMAGE PACK_GAME "/a.dds"
+#define PACK_PNG   PACK_GAME "/a.png"
 #define PACK_WAV   PACK_GAME "/a.wav"
 
 #define WIDTH      256
@@ -338,6 +342,7 @@ static void remove_files(void)
    remove(ROM_NAME);
    remove(PACK_FILE);
    remove(PACK_IMAGE);
+   remove(PACK_PNG);
    remove(PACK_WAV);
 #ifdef _WIN32
    RemoveDirectoryA(PACK_GAME);
@@ -818,10 +823,104 @@ static int test_lent(void)
    return bad;
 }
 
-/* A second of one level, 0x1234 to the left and -0x1234 to the right. */
-static int write_wav(unsigned channels, unsigned long size)
+static void put32_be(unsigned char *p, unsigned long v)
+{
+   p[0] = (unsigned char)(v >> 24);
+   p[1] = (unsigned char)(v >> 16);
+   p[2] = (unsigned char)(v >> 8);
+   p[3] = (unsigned char)v;
+}
+
+static void write_chunk(FILE *f, const char *name, unsigned char *data,
+      unsigned size)
+{
+   unsigned char word[4];
+   unsigned long crc = 0xFFFFFFFFUL;
+   unsigned i, k;
+
+   for (i = 0; i < size + 4; i++)
+   {
+      crc ^= i < 4 ? (unsigned char)name[i] : data[i - 4];
+      for (k = 0; k < 8; k++)
+         crc = (crc >> 1) ^ ((crc & 1) ? 0xEDB88320UL : 0);
+   }
+   put32_be(word, size);
+   fwrite(word, 1, 4, f);
+   fwrite(name, 1, 4, f);
+   fwrite(data, 1, size, f);
+   put32_be(word, crc ^ 0xFFFFFFFFUL);
+   fwrite(word, 1, 4, f);
+}
+
+/* 256x240, one bit per pixel, all of it colour 0 of the palette. */
+static int write_png(unsigned long gamma)
+{
+   static unsigned char idat[7 + HEIGHT * (1 + WIDTH / 8) + 4];
+   unsigned char data[13];
+   unsigned size = HEIGHT * (1 + WIDTH / 8);
+   FILE *f       = fopen(PACK_PNG, "wb");
+
+   if (!f)
+      return 0;
+   fwrite("\x89PNG\r\n\x1A\n", 1, 8, f);
+   memset(data, 0, sizeof(data));
+   put32_be(data, WIDTH);
+   put32_be(data + 4, HEIGHT);
+   data[8] = 1;
+   data[9] = 3;
+   write_chunk(f, "IHDR", data, 13);
+   if (gamma)
+   {
+      put32_be(data, gamma);
+      write_chunk(f, "gAMA", data, 4);
+   }
+   data[0] = (unsigned char)(IMAGE >> 16);
+   data[1] = (unsigned char)(IMAGE >> 8);
+   data[2] = (unsigned char)IMAGE;
+   write_chunk(f, "PLTE", data, 3);
+   memset(idat, 0, sizeof(idat));     /* one stored block of zeros */
+   idat[0] = 0x78;
+   idat[1] = 0x01;
+   idat[2] = 0x01;
+   idat[3] = (unsigned char)size;
+   idat[4] = (unsigned char)(size >> 8);
+   idat[5] = (unsigned char)~idat[3];
+   idat[6] = (unsigned char)~idat[4];
+   put32_be(idat + 7 + size, ((unsigned long)size << 16) | 1);
+   write_chunk(f, "IDAT", idat, sizeof(idat));
+   write_chunk(f, "IEND", data, 0);
+   return fclose(f) == 0;
+}
+
+static int test_png(void)
+{
+   static const unsigned long gammas[] = { 0, 45455UL, 100000UL };
+   unsigned i;
+   int bad = 0;
+
+   for (i = 0; i < sizeof(gammas) / sizeof(gammas[0]); i++)
+   {
+      if (!write_rom(0, 100, 1) || !write_pack("<background>a.png,1\n")
+            || !write_png(gammas[i]) || !start_game())
+         return 1;
+      run_frames(6);
+      stop_game();
+      if (picture[0] != IMAGE)
+      {
+         printf("FAIL: png: gamma %lu shows %06lx, not %06lx\n", gammas[i],
+               picture[0], IMAGE);
+         bad = 1;
+      }
+   }
+   return bad;
+}
+
+/* A second of one level, 0x1234 to the left and -0x1234 to the right,
+ * after a chunk of notes if list is set. */
+static int write_wav(unsigned channels, unsigned long size, unsigned list)
 {
    static unsigned char wav[44 + 32000];
+   static const unsigned char notes[12] = "LIST\3\0\0\0abc";
    unsigned i;
    FILE *f;
 
@@ -848,7 +947,10 @@ static int write_wav(unsigned channels, unsigned long size)
    f = fopen(PACK_WAV, "wb");
    if (!f)
       return 0;
-   fwrite(wav, 1, sizeof(wav), f);
+   fwrite(wav, 1, 36, f);
+   if (list)
+      fwrite(notes, 1, sizeof(notes), f);
+   fwrite(wav + 36, 1, sizeof(wav) - 36, f);
    return fclose(f) == 0;
 }
 
@@ -858,15 +960,17 @@ static int test_wav(void)
    {
       unsigned channels;
       unsigned long size;
+      unsigned list;
       int left, right;
    } list[] = {
-      { 2, 32000,        0x1234 * 255 / 256, -(0x1234 * 255 / 256) - 1 },
-      { 2, 31999,        0x1234 * 255 / 256, -(0x1234 * 255 / 256) - 1 },
-      { 2, 32001,        0, 0 },
-      { 2, 0xFFFFFFFFUL, 0, 0 },
-      { 2, 3,            0, 0 },
-      { 0, 32000,        0, 0 },
-      { 3, 32000,        0, 0 }
+      { 2, 32000,        0, 0x1234 * 255 / 256, -(0x1234 * 255 / 256) - 1 },
+      { 2, 32000,        1, 0x1234 * 255 / 256, -(0x1234 * 255 / 256) - 1 },
+      { 2, 31999,        0, 0x1234 * 255 / 256, -(0x1234 * 255 / 256) - 1 },
+      { 2, 32001,        0, 0x1234 * 255 / 256, -(0x1234 * 255 / 256) - 1 },
+      { 2, 0xFFFFFFFFUL, 0, 0x1234 * 255 / 256, -(0x1234 * 255 / 256) - 1 },
+      { 2, 3,            0, 0, 0 },
+      { 0, 32000,        0, 0, 0 },
+      { 3, 32000,        0, 0, 0 }
    };
    unsigned i;
    int bad = 0;
@@ -877,7 +981,8 @@ static int test_wav(void)
       printf("wav %u\n", i);
       fflush(stdout);
       if (!write_rom(0, 100, 1) || !write_pack("<bgm>0,1,a.wav\n")
-            || !write_wav(list[i].channels, list[i].size) || !start_game())
+            || !write_wav(list[i].channels, list[i].size, list[i].list)
+            || !start_game())
          return 1;
       run_frames(80);
       if (last_sound[0] != list[i].left || last_sound[1] != list[i].right)
@@ -963,6 +1068,7 @@ int main(int argc, char **argv)
    fail += test_chain();
    fail += test_lent();
    fail += test_malformed();
+   fail += test_png();
    fail += test_wav();
    remove_files();
    printf("%s\n", fail ? "FAIL" : "PASS");

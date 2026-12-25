@@ -72,6 +72,8 @@ static int hd_decode_png(const uint8_t *data, size_t size,
       goto end;
    if (!rpng_start(rpng))
       goto end;
+   /* A pack's colours are palette values, shown as they are stored. */
+   rpng_set_raw_colour(rpng, true);
    while (rpng_iterate_image(rpng)) { }
    if (!rpng_is_valid(rpng))
       goto end;

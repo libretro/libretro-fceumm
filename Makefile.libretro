@@ -770,6 +770,8 @@ WARNING_DEFINES =
 LIBM :=
 else
 WARNING_DEFINES = -Wno-write-strings -Wsign-compare -Wundef -Wmissing-prototypes
+# libretro-common is RetroArch's, which builds without these two
+$(LIBRETRO_COMM_DIR)/%.o: CFLAGS += -Wno-undef -Wno-missing-prototypes
 endif
 
 CFLAGS += $(fpic) $(WARNING_DEFINES) $(DEFINES) $(ENDIANNESS_DEFINES) 

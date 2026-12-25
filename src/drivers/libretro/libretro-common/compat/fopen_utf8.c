@@ -26,35 +26,45 @@
 #include <string.h>
 #include <stdlib.h>
 #include <boolean.h>
+#if defined(_WIN32) && (!defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME))
+#ifdef _XBOX
+#include <xtl.h>
+#else
+#include <windows.h>
+#endif
+#endif
 #if defined(__WINRT__)
 #include <stdint.h>
-#include <windows.h>
 #include <fileapifromapp.h>
 #include <io.h>
 #include <fcntl.h>
 #endif
 
-#if defined(_WIN32_WINNT) && _WIN32_WINNT < 0x0500 || (defined(_XBOX) && !defined(__WINRT__))
-#ifndef LEGACY_WIN32
-#define LEGACY_WIN32
-#endif
-#endif
-
 #ifdef _WIN32
 #undef fopen
 
-void *fopen_utf8(const char * filename, const char * mode)
+#if defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
+static void *fopen_utf8_ansi(const char * filename, const char * mode)
 {
-#if defined(LEGACY_WIN32)
-   char * filename_local = utf8_to_local_string_alloc(filename);
+   char local_buf[260];
+   char *filename_local = utf8_to_local_string_buf_or_alloc(filename,
+         local_buf, sizeof(local_buf));
    if (filename_local)
    {
       FILE *ret          = fopen(filename_local, mode);
-      free(filename_local);
+      if (filename_local != local_buf)
+         free(filename_local);
       return ret;
    }
-#else
-   wchar_t * filename_w  = utf8_to_utf16_string_alloc(filename);
+   return NULL;
+}
+#endif
+
+#if !defined(LEGACY_WIN32) || defined(LEGACY_WIN32_RUNTIME)
+static void *fopen_utf8_wide(const char * filename, const char * mode)
+{
+   wchar_t filename_buf[MAX_PATH];
+   wchar_t *filename_w = utf8_to_utf16_string_buf_or_alloc(filename, filename_buf, MAX_PATH);
    if (filename_w)
    {
       FILE    *ret       = NULL;
@@ -120,17 +130,34 @@ void *fopen_utf8(const char * filename, const char * mode)
          }
       }
 #else
-      wchar_t *mode_w    = utf8_to_utf16_string_alloc(mode);
+      wchar_t mode_buf[32];
+      wchar_t *mode_w = utf8_to_utf16_string_buf_or_alloc(mode, mode_buf,
+            sizeof(mode_buf) / sizeof(mode_buf[0]));
       if (mode_w)
       {
          ret             = _wfopen(filename_w, mode_w);
-         free(mode_w);
+         if (mode_w != mode_buf)
+            free(mode_w);
       }
 #endif
-      free(filename_w);
+      if (filename_w != filename_buf)
+         free(filename_w);
       return ret;
    }
-#endif
    return NULL;
+}
+#endif
+
+void *fopen_utf8(const char * filename, const char * mode)
+{
+#if defined(LEGACY_WIN32_RUNTIME)
+   if (win32_needs_local_encoding())
+      return fopen_utf8_ansi(filename, mode);
+   return fopen_utf8_wide(filename, mode);
+#elif defined(LEGACY_WIN32)
+   return fopen_utf8_ansi(filename, mode);
+#else
+   return fopen_utf8_wide(filename, mode);
+#endif
 }
 #endif

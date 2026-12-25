@@ -29,12 +29,45 @@
 #include <retro_common_api.h>
 
 #include <boolean.h>
+#include <streams/interface_stream.h>
 
 RETRO_BEGIN_DECLS
 
 typedef struct rpng rpng_t;
 
+/* Buffers a decode can hand back for the next one to take instead of
+ * allocating, for a caller that decodes many images of similar size in
+ * a row - an APNG stream, every frame.  One per role; a slot holds at
+ * most one buffer, kept if it is the larger.  See rpng.c. */
+enum rpng_pool_slot
+{
+   RPNG_POOL_RING = 0,   /* inflate ring or earlier ICC scratch      */
+   RPNG_POOL_OUT,        /* the decoded image, given back by the caller */
+   RPNG_POOL_ICC,        /* reserved to preserve the pool layout */
+   RPNG_POOL_SLOTS
+};
+
+struct trans_stream_backend;
+
+struct rpng_pool
+{
+   bool reuse_decoder; /* keep the decoder independently of output ownership */
+   rpng_t *idle;
+   void  *buf[RPNG_POOL_SLOTS];
+   size_t cap[RPNG_POOL_SLOTS];
+   size_t output_bytes; /* latest owned output, including inflate padding */
+   /* An inflate stream finished with, kept for the next decode when
+    * its backend can reset one (trans_stream_backend.reset). */
+   void  *stream;
+   const struct trans_stream_backend *stream_backend;
+};
+
 rpng_t *rpng_alloc(void);
+rpng_t *rpng_alloc_pooled(struct rpng_pool *pool);
+/* Return the most recent pooled decode's owned pixels before the next
+ * decode on this pool. A NULL pool just frees the allocation. */
+void rpng_pool_recycle_output(struct rpng_pool *pool, void *pixels);
+void rpng_pool_release(struct rpng_pool *pool);
 
 bool rpng_is_valid(rpng_t *rpng);
 
@@ -80,18 +113,38 @@ const uint32_t *rpng_apng_stream_next(rpng_apng_stream_t *s,
 bool rpng_apng_stream_set_argb(rpng_apng_stream_t *s, int argb);
 void rpng_apng_stream_rewind(rpng_apng_stream_t *s);
 
-/* Progressive open over a partially-resident buffer: only the first
- * 'avail' bytes are guaranteed present.  Succeeds once the header and
- * at least one frame are in; raise the frontier with
- * rpng_apng_stream_set_avail as the read advances and later frames
- * become playable.  Returns NULL with *need_more set when the header is
- * not resident yet.  Until a frame is indexed, next() reports
- * end-of-pass rather than decoding un-arrived bytes. */
+/* Lend output storage for fully indexed, full-canvas SOURCE animations
+ * without PREVIOUS disposal. Stride is in pixels (0 means width). False
+ * leaves the previous output unchanged. Caller owns the buffer, which is
+ * written only by next(); NULL restores the private canvas. */
+bool rpng_apng_stream_set_output_stride(rpng_apng_stream_t *s,
+      uint32_t *out, unsigned stride);
+
+/* Progressive open needs the first animated data chunk header.
+ * Raise avail as bytes arrive. A NULL frame with waiting() true leaves
+ * the previous canvas intact and resumes on the next call. */
 rpng_apng_stream_t *rpng_apng_stream_open_avail(const uint8_t *buf,
       size_t len, size_t avail, int *need_more);
+/* During open, ensure makes [lo,hi) readable until the header and
+ * colour setup are cached. Restore the window at media_floor before
+ * playback. Ignored chunk bodies need not be mapped. */
+typedef bool (*rpng_apng_ensure_t)(void *user, size_t lo, size_t hi);
+rpng_apng_stream_t *rpng_apng_stream_open_window(const uint8_t *buf,
+      size_t len, size_t prefix, rpng_apng_ensure_t ensure, void *user);
+size_t rpng_apng_stream_feed_frontier(const rpng_apng_stream_t *s);
 void rpng_apng_stream_set_avail(rpng_apng_stream_t *s, size_t avail);
 
-rpng_t *rpng_alloc(void);
+/* consumed advances within IDAT/fdAT as input is drained. Rewind
+ * requires restoring input from media_floor. next_span reports the
+ * remaining indexed range, which may grow with additional chunks.
+ * set_avail may also lower the readable bound for a moving window. */
+size_t rpng_apng_stream_media_floor(const rpng_apng_stream_t *s);
+size_t rpng_apng_stream_consumed(const rpng_apng_stream_t *s);
+/* True after next() paused for more compressed input or a frame boundary. */
+bool rpng_apng_stream_waiting(const rpng_apng_stream_t *s);
+
+void rpng_apng_stream_next_span(const rpng_apng_stream_t *s,
+      size_t *lo, size_t *hi);
 
 void rpng_free(rpng_t *rpng);
 
@@ -103,13 +156,193 @@ int rpng_process_image(rpng_t *rpng,
 
 bool rpng_start(rpng_t *rpng);
 
+/* After rpng_start, use this in place of iterate/process for a still
+ * over a growing prefix. Raise rpng_set_avail on IMAGE_PROCESS_WAIT.
+ * Keep the same pixels pointer between steps. END requires IEND. */
+int rpng_stream_step(rpng_t *r, void **pixels, unsigned *width,
+      unsigned *height, bool rgba);
+/* Between steps, bytes below this offset may be discarded, keeping
+ * the base address stable. Restore them before replay. */
+size_t rpng_stream_consumed(const rpng_t *r);
+/* acTL before IDAT, or -1 until IEND. */
+int rpng_stream_apng(const rpng_t *r);
+
+/* What the image header says, as the PNG stores it: @color_type and
+ * @depth are IHDR's (0 gray, 2 RGB, 3 palette, 4 gray+alpha, 6 RGBA; 1
+ * to 16 bits), @interlace is 1 for Adam7, and @has_trns says a tRNS
+ * chunk was seen - final once rpng_iterate_image has walked the chunks
+ * (returned false), since tRNS sits between IHDR and the image data.
+ * Returns false before IHDR has been read. */
+struct rpng_info
+{
+   unsigned width;
+   unsigned height;
+   uint8_t  depth;
+   uint8_t  color_type;
+   uint8_t  interlace;
+   uint8_t  has_trns;
+};
+
+bool rpng_get_info(const rpng_t *rpng, struct rpng_info *info);
+
+/* Decode into the caller's memory instead of a buffer rpng allocates:
+ * @dst holds the image's rows @stride pixels apart (at least its
+ * width), 32 bits a pixel in the format rpng_process_image is asked
+ * for, and rpng_process_image hands back @dst as the image, which the
+ * caller keeps (it is not to be freed as an allocated one would be).
+ * Set after the chunk walk and before the first rpng_process_image;
+ * NULL goes back to allocating. Pixels between a row's end and the
+ * next row's start are not written.
+ * Returns false when it is too late, IHDR has not been read, or @stride
+ * is short of the width. */
+bool rpng_set_output(rpng_t *rpng, uint32_t *dst, size_t stride);
+
+/* Where a decode's rows go instead of an image (rpng_set_rows):
+ *   size  the image's size, before any row; false: the image is made
+ *         as without rpng_set_rows (NULL: any size)
+ *   done  row y, 0 to height - 1 in order, width 32-bit pixels in the
+ *         format rpng_process_image is asked for, in byte order (as an
+ *         image's words lie on a little-endian host); valid until the
+ *         call returns */
+struct rpng_out_rows
+{
+   bool (*size)(void *user, unsigned width, unsigned height);
+   void (*done)(void *user, unsigned y, const uint8_t *px);
+   void  *user;
+};
+
+/* Before the first rpng_process_image: the decode, in its steps as
+ * ever, hands its rows to @rows, and the IMAGE_PROCESS_END that
+ * finishes it gives no image (*buf NULL), so the image is never made
+ * whole (an interlaced one keeps its even rows until its last pass
+ * brings the odd ones between them).  One decoded to 10-bit, one given
+ * rpng_set_output, or one whose size @rows declines is made as without
+ * the call.  For that one image; @rows stays the caller's until then.
+ * Returns false once the decode has begun. */
+bool rpng_set_rows(rpng_t *rpng, const struct rpng_out_rows *rows);
+
+/* Source pixel format for the encoder.  Bytes-per-pixel alone cannot
+ * select the 32-bit path: ARGB32 and RGBA32 are both four bytes per
+ * pixel and differ only in channel order, so the format is carried
+ * explicitly and the PNG depth/colour type derived from it. */
+enum rpng_pixfmt
+{
+   RPNG_PIXFMT_BGR24 = 0,
+   RPNG_PIXFMT_ARGB32,
+   RPNG_PIXFMT_RGBA32,
+   RPNG_PIXFMT_RGB48,
+   /* 32-bit X8R8G8B8 (RETRO_PIXEL_FORMAT_XRGB8888) and 16-bit R5G6B5
+    * (RETRO_PIXEL_FORMAT_RGB565) sources, encoded as 8-bit RGB
+    * (colour type 2).  The per-row conversion happens inside the
+    * encoder, so callers can feed core framebuffers directly instead
+    * of allocating a whole-frame BGR24 conversion buffer first.
+    * RGB565 expands channels as (c << 3) | (c >> 2) (and the 6-bit
+    * green as (g << 2) | (g >> 4)), matching conv_rgb565_bgr24 in the
+    * scaler, so the emitted pixels are identical to the historical
+    * convert-then-encode path. */
+   RPNG_PIXFMT_XRGB8888,
+   RPNG_PIXFMT_RGB565,
+   /* 32-bit X8B8G8R8 - R,G,B,X ascending in memory, the RGBA32 byte
+    * order with its fourth byte ignored - encoded as 8-bit RGB (colour
+    * type 2), converted per row inside the encoder like XRGB8888. */
+   RPNG_PIXFMT_XBGR8888
+};
+
+struct rpng_hdr_metadata;
+
+/* Pure encode into an already-open intfstream (file, memory, or
+ * custom).  This is the core entry point: everything else - the
+ * *_string buffer encoders here and the deprecated path wrappers in
+ * file/rpng_file.c - is built on top of it.  `pitch` is the row stride in
+ * bytes and may be negative to walk a bottom-up source top-down.
+ * Peak scratch memory is a handful of rows regardless of image size;
+ * output is produced in ~16 KiB IDAT chunks as compression proceeds. */
+bool rpng_save_image_stream_fmt(const uint8_t *data,
+      intfstream_t *intf_s, unsigned width, unsigned height, signed pitch,
+      enum rpng_pixfmt fmt, const struct rpng_hdr_metadata *hdr);
+
+/* The same encode in steps, for a caller that must not hold its thread
+ * for the whole image: begin writes the header, each step encodes rows
+ * while within(userdata) returns true, asked before every row (the
+ * first row of a step runs whatever the answer; NULL means to the
+ * end), and the step that encodes the last row writes the rest of the
+ * file.  The output is byte-identical to the one-go
+ * encode.  data must stay valid until the encode is done.
+ *
+ * rpng_encode_begin returns NULL on failure; rpng_encode_step returns 0
+ * with rows left, 1 once the file is complete, -1 on an error; free the
+ * encoder with rpng_encode_free either way, done or abandoned.  The
+ * stream stays the caller's. Keep its cursor and memory binding
+ * exclusive to the encoder until it is freed. */
+typedef struct rpng_encoder rpng_encoder_t;
+
+rpng_encoder_t *rpng_encode_begin(const uint8_t *data,
+      intfstream_t *intf_s, unsigned width, unsigned height, signed pitch,
+      enum rpng_pixfmt fmt, const struct rpng_hdr_metadata *hdr);
+/* Point sample a BGR24, XRGB8888 or RGB565 source directly into the
+ * encoder rows. Both output axes must fit the source. Same borrowed
+ * input lifetime and signed pitch as rpng_encode_begin. */
+rpng_encoder_t *rpng_encode_begin_thumbnail(const uint8_t *data,
+      intfstream_t *intf_s, unsigned src_width, unsigned src_height,
+      signed pitch, enum rpng_pixfmt fmt, unsigned width, unsigned height);
+/* Start a new image, optionally reusing a completed encoder and its
+ * compressor. Consumes e even on failure. Pass NULL for a fresh encoder.
+ * Different source and output sizes use the thumbnail rules above and
+ * require a NULL HDR argument. */
+rpng_encoder_t *rpng_encode_restart(rpng_encoder_t *e, const uint8_t *data,
+      intfstream_t *intf_s, unsigned src_width, unsigned src_height,
+      signed pitch, enum rpng_pixfmt fmt, unsigned width, unsigned height,
+      const struct rpng_hdr_metadata *hdr);
+
+int rpng_encode_step(rpng_encoder_t *e,
+      bool (*within)(void *userdata), void *userdata);
+void rpng_encode_free(rpng_encoder_t *e);
+/* Consume the encoder, keeping at most one completed workspace in
+ * screenshot builds. Drain the cache after all workers have stopped. */
+void rpng_encode_recycle(rpng_encoder_t *e);
+void rpng_encode_cache_free(void);
+
+/* Bytes-per-pixel variant of rpng_save_image_stream_fmt, kept for
+ * callers that predate the format enum: 3 = BGR24, 4 = ARGB32,
+ * 6 = RGB48.  RGBA32 is only reachable through the fmt entry point. */
+bool rpng_save_image_stream(const uint8_t *data, intfstream_t *intf_s,
+      unsigned width, unsigned height, signed pitch, unsigned bpp,
+      const struct rpng_hdr_metadata *hdr);
+
+/* Deprecated path-based convenience wrappers (open + stream encode +
+ * close), implemented in file/rpng_file.c so the pure encoder TU carries no
+ * filesystem dependency.  Prefer the *_string entry points plus a
+ * single filestream_write_file() at the edge, or the stream entry
+ * points above. */
 bool rpng_save_image_argb(const char *path, const uint32_t *data,
       unsigned width, unsigned height, unsigned pitch);
 bool rpng_save_image_bgr24(const char *path, const uint8_t *data,
       unsigned width, unsigned height, unsigned pitch);
 
+/* As rpng_save_image_argb, but the source is plain RGBA byte order:
+ * R,G,B,A ascending in memory, i.e. the uint32_t 0xAABBGGRR on a
+ * little-endian host.  This is what GL_RGBA / VK_FORMAT_R8G8B8A8
+ * readbacks and most texture caches hold, and it is also PNG's own
+ * colour-type-6 channel order, so this path swizzles nothing.  pitch is
+ * in bytes. */
+bool rpng_save_image_rgba(const char *path, const uint8_t *data,
+      unsigned width, unsigned height, unsigned pitch);
+
+/* Pure encode: returns a heap buffer holding the complete PNG file and
+ * stores its size in *bytes.  Caller frees.  Pair with e.g.
+ * filestream_write_file() to save to disk with a single bulk write. */
+uint8_t* rpng_save_image_xrgb_string(const uint32_t *pixels, unsigned width,
+      unsigned height, bool xbgr, uint64_t *bytes);
 uint8_t* rpng_save_image_bgr24_string(const uint8_t *data,
       unsigned width, unsigned height, signed pitch, uint64_t *bytes);
+
+/* Leave prefix bytes unused before the PNG and retain spare capacity.
+ * Both outputs are required. The PNG begins at result + prefix and
+ * occupies *bytes bytes. *allocated includes the prefix and spare space.
+ * Free the returned allocation base, not the PNG pointer. */
+uint8_t* rpng_save_image_bgr24_prefixed(const uint8_t *data,
+      unsigned width, unsigned height, signed pitch, size_t prefix,
+      uint64_t *bytes, size_t *allocated);
 
 /* Optional HDR colour-space signalling, written as PNG 3rd-edition
  * cICP / cLLI / mDCV chunks. These label the colour space and light
@@ -172,6 +405,10 @@ bool rpng_get_hdr_metadata(rpng_t *rpng, struct rpng_hdr_metadata *out);
  * B [9:0]) instead of being narrowed to 8-bit ARGB, letting HDR PNGs feed
  * a 10-bit display path. Ignored for 8-bit sources and for RGBA. */
 void rpng_set_want_10bit(rpng_t *rpng, int want);
+
+/* Before decoding: the samples as they are stored, whatever colour space
+ * the image names. For images that hold data, a game's textures say. */
+void rpng_set_raw_colour(rpng_t *rpng, bool raw);
 
 /* True when the decode produced packed 10-bit output (10-bit was requested
  * and the source is a 16-bit RGB image). */
