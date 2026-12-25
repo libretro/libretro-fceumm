@@ -13,6 +13,8 @@ palette_round.exe
 palette_round_test.nes
 ntsc_simd
 ntsc_simd.exe
+system_headers
+system_headers.exe
 ntsc_restrict_order
 ntsc_restrict_order.exe
 runahead_state
