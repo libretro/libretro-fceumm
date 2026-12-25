@@ -85,6 +85,7 @@ static DECLFW(M357WriteUNROM) {
 static void M357Power(void) {
 	preg[0] = 0;
 	preg[1] = 0;
+	preg[2] = 0;
 	IRQa = IRQCount = 0;
 	Sync();
 	SetReadHandler(0x5000, 0xffff, CartBR);
@@ -119,6 +120,7 @@ static void StateRestore(int version) {
 }
 
 void Mapper357_Init(CartInfo *info) {
+	dipswitch = 0;
 	info->Reset = M357Reset;
 	info->Power = M357Power;
 	MapIRQHook = M357IRQHook;

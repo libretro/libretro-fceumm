@@ -47,6 +47,14 @@ static const uint16_t matrix[13][8] =
 	{ AK(INSERT),AK(NUMPAD1),AK(HOME),AK(PRIOR),AK(DELETE),AK(END),AK(NEXT),AK(NUMLOCK) },
 };
 
+SFORMAT FCEU_PEC586KBState[] = {
+	{ bufit, sizeof(bufit), "PKBK" },
+	{ &kspos, 1, "PKBP" },
+	{ &kstrobe, 1, "PKBS" },
+	{ &ksindex, 1, "PKBI" },
+	{ 0 }
+};
+
 static void FP_FASTAPASS(1) PEC586KB_Write(uint8_t v) {
 	if (!(kstrobe & 2) && (v & 2)) {
 		kspos = 0;
@@ -64,7 +72,7 @@ static void FP_FASTAPASS(1) PEC586KB_Write(uint8_t v) {
 static uint8_t FP_FASTAPASS(2) PEC586KB_Read(int w, uint8_t ret) {
 	if (w) {
 		ret &= ~2;
-		if(bufit[matrix[kspos][7-ksindex]])
+		if(bufit[matrix[kspos % 13][7 - (ksindex & 7)]])
 			ret |= 2;
 		ksindex++;
 		ksindex&=7;

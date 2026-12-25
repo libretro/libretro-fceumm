@@ -80,6 +80,8 @@ static SFORMAT StateRegs[] = {
    { &prg8[2], 2 | FCEUSTATE_RLSB, "PRG2" },
    { &prg8[3], 2 | FCEUSTATE_RLSB, "PRG3" },
    { &dipswitch,              1, "DPSW" },
+   { &dipsw_enable,           1, "DPEN" },
+   { &after_power,            1, "AFPW" },
    { &mmc3_ctrl,              1, "M3CT" },
    { &mmc3_mirr,              1, "M3MR" },
    { &mmc3_wram,              1, "M3WR" },
@@ -489,6 +491,7 @@ static void StateRestore(int version)
 static void Init(CartInfo *info)
 {
    /* Initialization for iNES and UNIF. subType and dipsw_enable must have been set. */
+   dipswitch = 0;
    info->Power       = Power;
    info->Reset       = Reset;
    info->Close       = Close;

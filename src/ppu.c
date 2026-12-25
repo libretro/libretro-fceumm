@@ -1347,8 +1347,10 @@ int FCEUPPU_Loop(int skip) {
 				if ((unsigned)scanline < normal_scanlines || (unsigned)scanline == totalscanlines)
 					overclocked = 0;
 				else {
-					if (DMC_7bit && skip_7bit_overclocking) /* 7bit sample started after 240th line */
+					if (DMC_7bit && skip_7bit_overclocking) { /* 7bit sample started after 240th line */
+						overclocked = 0;
 						break;
+					}
 					overclocked = 1;
 				}
 			}

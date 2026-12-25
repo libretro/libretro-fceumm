@@ -465,6 +465,7 @@ static void M381Reset(void) {
 }
 
 void Mapper381_Init(CartInfo *info) {
+	reset = 0;
 	info->Reset = M381Reset;
 	Latch_Init(info, M381Sync, 0, 0x8000, 0xFFFF, 1, 0);
 	AddExState(&reset, 1, 0, "RST0");

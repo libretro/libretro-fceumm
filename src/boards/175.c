@@ -26,6 +26,7 @@ static SFORMAT StateRegs[] =
 {
 	{ &reg, 1, "REG" },
 	{ &mirr, 1, "MIRR" },
+	{ &delay, 1, "DELA" },
 	{ 0 }
 };
 

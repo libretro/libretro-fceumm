@@ -1294,7 +1294,7 @@ static void stereo_filter_init(void)
 #define NES_NTSC_WIDTH  (((NES_NTSC_OUT_WIDTH(256) + 3) >> 2) << 2)
 
 static unsigned use_ntsc = 0;
-static unsigned burst_phase = 0;
+static uint8_t burst_phase = 0;
 static nes_ntsc_t nes_ntsc;
 static nes_ntsc_setup_t ntsc_setup;
 static bpp_t *ntsc_video_out = NULL; /* for ntsc blit buffer */
@@ -2340,8 +2340,6 @@ static void check_variables(bool startup)
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
    {
-      bool do_reinit = false;
-
       if (!strcmp(var.value, "disabled")
             && overclock_enabled != 0)
       {
@@ -2349,7 +2347,6 @@ static void check_variables(bool startup)
          extrascanlines         = 0;
          vblankscanlines        = 0;
          overclock_enabled      = 0;
-         do_reinit              = true;
       }
       else if (!strcmp(var.value, "2x-Postrender"))
       {
@@ -2357,7 +2354,6 @@ static void check_variables(bool startup)
          extrascanlines         = 266;
          vblankscanlines        = 0;
          overclock_enabled      = 1;
-         do_reinit              = true;
       }
       else if (!strcmp(var.value, "2x-VBlank"))
       {
@@ -2365,17 +2361,10 @@ static void check_variables(bool startup)
          extrascanlines         = 0;
          vblankscanlines        = 266;
          overclock_enabled      = 1;
-         do_reinit              = true;
       }
 
       normal_scanlines = dendy ? 290 : 240;
       totalscanlines = normal_scanlines + (overclock_enabled ? extrascanlines : 0);
-
-      if (do_reinit && startup)
-      {
-         FCEU_KillVirtualVideo();
-         FCEU_InitVirtualVideo();
-      }
    }
 
    var.key = "fceumm_zapper_mode";
@@ -2739,7 +2728,7 @@ static void check_variables(bool startup)
        * inside the loop. */
       key[sizeof("fceumm_apu_") - 1] = '1' + i;
       var.value = NULL;
-      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && !strcmp(var.value, "disabled"))
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && !strcmp(var.value, "disabled"))
          enable_apu &= ~(1 << i);
    }
    set_apu_channels(enable_apu);
@@ -2810,7 +2799,10 @@ static void add_suborkey_input(unsigned port, uint32_t variant, uint8_t *suborke
             suborkeys[k]=0;
 }
 
-static int mzx = 0, mzy = 0;
+/* Where relative mouse movement has led, and the phase of the Hyper Shot's
+ * turbo buttons. */
+static int16_t mzx = 0, mzy = 0;
+static uint8_t hypershot_toggle = 0;
 
 static void get_mouse_input(unsigned port, uint32_t variant, uint32_t *mousedata)
 {
@@ -2828,33 +2820,30 @@ static void get_mouse_input(unsigned port, uint32_t variant, uint32_t *mousedata
    {
       int mouse_Lbutton;
       int mouse_Rbutton;
+      int x, y;
 
       min_width   = crop_overscan_h_left + 1;
       min_height  = crop_overscan_v_top + 1;
       max_width  -= crop_overscan_h_right;
       max_height -= crop_overscan_v_bottom;
 
-      mzx += mouseSensitivity * input_cb(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X) / 100;
-      mzy += mouseSensitivity * input_cb(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_Y) / 100;      
+      x = mzx + mouseSensitivity * input_cb(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X) / 100;
+      y = mzy + mouseSensitivity * input_cb(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_Y) / 100;
 
-      switch(variant) {
-        case RETRO_DEVICE_ARKANOID:
-            if (mzx < 0) mzx = 0;
-            else if (mzx > 240) mzx = 240;
-            if (mzy < min_height) mzy = min_height;
-            else if (mzy > max_height) mzy = max_height;
-            mousedata[1] = mzy;
-            break; 
-
-        case RETRO_DEVICE_ZAPPER:
-        default:
-      /* Set crosshair within the limits of current screen resolution */
-      if (mzx < min_width) mzx = min_width;
-      else if (mzx > max_width) mzx = max_width;
-            break;
+      if (variant == RETRO_DEVICE_ARKANOID)
+      {
+         min_width = 0;
+         max_width = 240;
       }
 
-      mousedata[0] = mzx;
+      /* Set crosshair within the limits of current screen resolution */
+      if (x < min_width) x = min_width;
+      else if (x > max_width) x = max_width;
+      if (y < min_height) y = min_height;
+      else if (y > max_height) y = max_height;
+
+      mousedata[0] = mzx = (int16_t)x;
+      mousedata[1] = mzy = (int16_t)y;
       
       mouse_Lbutton = input_cb(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_LEFT);
       mouse_Rbutton = input_cb(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_RIGHT);
@@ -3141,11 +3130,10 @@ static void FCEUD_UpdateInput(void)
          break;
       case RETRO_DEVICE_FC_HYPERSHOT:
       {
-         static int toggle;
          int i;
 
          nes_input.FamicomData[0] = 0;
-         toggle ^= 1;
+         hypershot_toggle = (hypershot_toggle ^ 1) & 1;
          for (i = 0; i < 2; i++)
          {
 
@@ -3153,7 +3141,7 @@ static void FCEUD_UpdateInput(void)
                nes_input.FamicomData[0] |= 0x02 << (i * 2);
             else if (input_cb(i, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y))
             {
-               if (toggle)
+               if (hypershot_toggle)
                   nes_input.FamicomData[0] |= 0x02 << (i * 2);
                else
                   nes_input.FamicomData[0] &= ~(0x02 << (i * 2));
@@ -3162,7 +3150,7 @@ static void FCEUD_UpdateInput(void)
                nes_input.FamicomData[0] |= 0x04 << (i * 2);
             else if (input_cb(i, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X))
             {
-               if (toggle)
+               if (hypershot_toggle)
                   nes_input.FamicomData[0] |= 0x04 << (i * 2);
                else
                   nes_input.FamicomData[0] &= ~(0x04 << (i * 2));
@@ -3334,7 +3322,7 @@ static void retro_run_blit(uint8_t *gfx)
 #ifdef HAVE_NTSC_FILTER
    if (use_ntsc)
    {
-      burst_phase ^= 1;
+      burst_phase = (burst_phase ^ 1) & 1;
       if (ntsc_setup.merge_fields)
          burst_phase = 0;
 
@@ -4314,6 +4302,13 @@ bool retro_load_game(const struct retro_game_info *info)
     * handles older states gracefully (the array stays at retro_reset's
     * zero initialisation, which is the post-#75-fix steady state). */
    AddExState(turbo_button_toggle, sizeof(turbo_button_toggle), 0, "TBTG");
+   AddExState(&hypershot_toggle, 1, 0, "HSTG");
+   AddExState(&mzx, 2 | FCEUSTATE_RLSB, 0, "MSEX");
+   AddExState(&mzy, 2 | FCEUSTATE_RLSB, 0, "MSEY");
+#ifdef HAVE_NTSC_FILTER
+   /* The filter's fields alternate with the frames that are shown. */
+   AddExState(&burst_phase, 1, 0, "NTBP");
+#endif
 
 #ifdef HAVE_HDPACK
    if (hd_pack_pending)

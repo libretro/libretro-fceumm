@@ -43,6 +43,7 @@ static SFORMAT StateRegsKS7032[] =
 	{ reg, 8, "REGS" },
 	{ &IRQa, 1, "IRQA" },
 	{ &IRQCount, 4 | FCEUSTATE_RLSB, "IRQC" },
+	{ &IRQLatch, 4 | FCEUSTATE_RLSB, "IRQL" },
 	{ 0 }
 };
 

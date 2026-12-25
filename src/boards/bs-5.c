@@ -28,6 +28,7 @@ static SFORMAT StateRegs[] =
 {
 	{ reg_prg, 4, "PREG" },
 	{ reg_chr, 4, "CREG" },
+	{ &dip_switch, 1, "DPSW" },
 	{ 0 }
 };
 
@@ -50,7 +51,7 @@ static DECLFW(MBS5Write) {
 		reg_chr[bank_sel] = A & 0x1F;
 		break;
 	case 0xA000:
-		if (A & (1 << (dip_switch + 4)))
+		if (A & (1 << ((dip_switch & 3) + 4)))
 			reg_prg[bank_sel] = A & 0x0F;
 		break;
 	}

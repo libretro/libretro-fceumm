@@ -1418,6 +1418,7 @@ SFORMAT FCEUSND_STATEINFO[] = {
 	{ &nreg, 2 | FCEUSTATE_RLSB, "NREG" },
 	{ &TriMode, 1, "TRIM" },
 	{ &TriCount, 1, "TRIC" },
+	{ &DMC_7bit, sizeof(DMC_7bit) | FCEUSTATE_RLSB, "DM7B" },
 
 	{ &EnvUnits[0].Speed, 1, "E0SP" },
 	{ &EnvUnits[1].Speed, 1, "E1SP" },

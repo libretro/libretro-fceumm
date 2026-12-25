@@ -93,4 +93,5 @@ void Mapper370_Init(CartInfo *info) {
 	info->Power = M370Power;
 	info->Reset = M370Reset;
 	AddExState(EXPREGS, 2, 0, "EXPR");
+	AddExState(&PPUCHRBus, 1, 0, "PPUC");
 }

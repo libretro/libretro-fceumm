@@ -25,6 +25,12 @@
 static uint32_t FTVal, FTValR;
 static char side;
 
+SFORMAT FCEU_FamilyTrainerState[] = {
+	{ &FTVal, 4 | FCEUSTATE_RLSB, "FTVL" },
+	{ &FTValR, 4 | FCEUSTATE_RLSB, "FTRT" },
+	{ 0 }
+};
+
 static uint8_t FP_FASTAPASS(2) FT_Read(int w, uint8_t ret) {
 	if (w) {
 		ret |= FTValR;

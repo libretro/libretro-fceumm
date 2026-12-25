@@ -36,6 +36,7 @@ static SFORMAT StateRegs[] =
 	{ chrlo, 8, "CRGL" },
 	{ chrhi, 8, "CRGH" },
 	{ &mirr, 1, "MIRR" },
+	{ &mirrisused, 1, "MIRU" },
 	{ 0 }
 };
 

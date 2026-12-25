@@ -557,7 +557,7 @@ static DECLFW(M45Write) {
 }
 
 static DECLFR(M45Read) {
-	uint32_t addr = 1 << (EXPREGS[5] + 4);
+	uint32_t addr = 1 << ((EXPREGS[5] & 7) + 4);
 	if (A & (addr | (addr - 1)))
 		return X.DB | 1;
 	else
@@ -587,6 +587,7 @@ void Mapper45_Init(CartInfo *info) {
 	info->Reset = M45Reset;
 	info->Power = M45Power;
 	AddExState(EXPREGS, 5, 0, "EXPR");
+	AddExState(&EXPREGS[5], 1, 0, "DPSW");
 }
 
 void Mapper373_Init(CartInfo *info) {
@@ -596,6 +597,7 @@ void Mapper373_Init(CartInfo *info) {
 	info->Reset = M45Reset;
 	info->Power = M45Power;
 	AddExState(EXPREGS, 5, 0, "EXPR");
+	AddExState(&EXPREGS[5], 1, 0, "DPSW");
 }
 
 /* ---------------------------- Mapper 47 ------------------------------- */

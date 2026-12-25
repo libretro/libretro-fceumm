@@ -4,9 +4,9 @@
 
 extern uint8_t		flashrom_manufacturerID;
 extern uint8_t		flashrom_modelID;
-extern int		flashrom_state;
+extern uint32_t		flashrom_state;
 extern uint32_t		flashrom_sectorSize;
-extern int             flashrom_timeOut;
+extern uint32_t		flashrom_timeOut;
 extern uint32_t		flashrom_magicAddr1;
 extern uint32_t		flashrom_magicAddr2;
 extern uint32_t		flashrom_magicMask;

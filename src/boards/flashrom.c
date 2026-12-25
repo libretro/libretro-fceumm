@@ -2,9 +2,9 @@
 
 uint8_t		flashrom_manufacturerID;
 uint8_t		flashrom_modelID;
-int		flashrom_state;
+uint32_t		flashrom_state;
 uint32_t		flashrom_sectorSize;
-int             flashrom_timeOut;
+uint32_t		flashrom_timeOut;
 uint32_t		flashrom_magicAddr1;
 uint32_t		flashrom_magicAddr2;
 uint32_t		flashrom_magicMask;
@@ -16,6 +16,9 @@ void flashrom_init (uint8_t manufacturerID, uint8_t modelID, uint32_t sectorSize
 	flashrom_magicAddr1 =magicAddr1;
 	flashrom_magicAddr2 =magicAddr2;
 	flashrom_magicMask =magicMask;
+	flashrom_state =flashrom_timeOut =0;
+	AddExState(&flashrom_state, 4 | FCEUSTATE_RLSB, 0, "FLST");
+	AddExState(&flashrom_timeOut, 4 | FCEUSTATE_RLSB, 0, "FLTO");
 }
 
 uint8_t flashrom_read (uint32_t A) {
@@ -49,7 +52,7 @@ void flashrom_write (uint32_t fullAddress, uint8_t V) {
 				flashrom_timeOut =flashrom_sectorSize;
 			   } else
 			   if (V ==0x10 && compare ==flashrom_magicAddr1) { /* chip erase */
-				for (i =0; i<=PRGsize[0]; i++) PRGptr[0][i] =0xFF;
+				for (i =0; i <PRGsize[0]; i++) PRGptr[0][i] =0xFF;
 				flashrom_timeOut =PRGsize[0];
 			   } else
 			   if (V ==0xF0) flashrom_state =0;

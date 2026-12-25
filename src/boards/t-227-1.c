@@ -95,6 +95,7 @@ static void BMCT2271Reset(void) {
 }
 
 static void BMCT2271Power(void) {
+	reset_flag = 0x07;
 	EXPREGS[0] = 0x00;
 	GenMMC3Power();
 	SetWriteHandler(0x6000, 0x7FFF, BMCT2271LoWrite);
@@ -110,4 +111,5 @@ void BMCT2271_Init(CartInfo *info) {
 	GameStateRestore = BMCT2271Restore;
 	AddExState(EXPREGS, 1, 0, "EXPR");
 	AddExState(&last, 1, 0, "LAST");
+	AddExState(&reset_flag, 1, 0, "RSTF");
 }

@@ -126,6 +126,7 @@ void Mapper353_Init(CartInfo* info) {
 	info->Close = M353Close;
 	info->Reset = M353Reset;
 	AddExState(EXPREGS, 1, 0, "EXPR");
+	AddExState(&PPUCHRBus, 1, 0, "PPUC");
 
 	CHRRAMSIZE = 8192;
 	CHRRAM = (uint8_t*)FCEU_gmalloc(CHRRAMSIZE);

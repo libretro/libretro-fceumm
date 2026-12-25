@@ -1,6 +1,8 @@
 #ifndef _FCEU_INPUT_H
 #define _FCEU_INPUT_H
 
+#include "state.h"
+
 typedef struct {
 	uint8_t FP_FASTAPASS(1) (*Read)(int w);
 	void FP_FASTAPASS(1) (*Write)(uint8_t v);
@@ -57,5 +59,23 @@ INPUTCFC *FCEU_InitFTrainerA(void);
 INPUTCFC *FCEU_InitFTrainerB(void);
 
 void FCEU_ZapperSetTolerance(int x);
+
+/* What each device keeps between reads. They are all in every state, so
+ * plugging one in does not change its size. */
+extern SFORMAT FCEU_ZapperState[];
+extern SFORMAT FCEU_ShadowState[];
+extern SFORMAT FCEU_ArkanoidState[];
+extern SFORMAT FCEU_MouseState[];
+extern SFORMAT FCEU_BarcodeWorldState[];
+extern SFORMAT FCEU_FKBState[];
+extern SFORMAT FCEU_SuborKBState[];
+extern SFORMAT FCEU_PEC586KBState[];
+extern SFORMAT FCEU_MahjongState[];
+extern SFORMAT FCEU_FamilyTrainerState[];
+extern SFORMAT FCEU_OekaKidsState[];
+extern SFORMAT FCEU_TopRiderState[];
+extern SFORMAT FCEU_PowerpadState[];
+extern SFORMAT FCEU_QuizKingState[];
+extern SFORMAT FCEU_HyperShotState[];
 
 #endif

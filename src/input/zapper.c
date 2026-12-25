@@ -46,6 +46,24 @@ typedef struct {
 
 static ZAPPER ZD[2];
 
+SFORMAT FCEU_ZapperState[] = {
+	{ &ZD[0].mzx, 4 | FCEUSTATE_RLSB, "ZX0 " },
+	{ &ZD[0].mzy, 4 | FCEUSTATE_RLSB, "ZY0 " },
+	{ &ZD[0].mzb, 4 | FCEUSTATE_RLSB, "ZB0 " },
+	{ &ZD[0].mzs, 4 | FCEUSTATE_RLSB, "ZS0 " },
+	{ &ZD[0].zap_readbit, 4 | FCEUSTATE_RLSB, "ZR0 " },
+	{ &ZD[0].bogo, 4 | FCEUSTATE_RLSB, "ZT0 " },
+	{ &ZD[0].zaphit, 8 | FCEUSTATE_RLSB, "ZH0 " },
+	{ &ZD[1].mzx, 4 | FCEUSTATE_RLSB, "ZX1 " },
+	{ &ZD[1].mzy, 4 | FCEUSTATE_RLSB, "ZY1 " },
+	{ &ZD[1].mzb, 4 | FCEUSTATE_RLSB, "ZB1 " },
+	{ &ZD[1].mzs, 4 | FCEUSTATE_RLSB, "ZS1 " },
+	{ &ZD[1].zap_readbit, 4 | FCEUSTATE_RLSB, "ZR1 " },
+	{ &ZD[1].bogo, 4 | FCEUSTATE_RLSB, "ZT1 " },
+	{ &ZD[1].zaphit, 8 | FCEUSTATE_RLSB, "ZH1 " },
+	{ 0 }
+};
+
 static void FP_FASTAPASS(3) ZapperFrapper(int w, uint8_t * bg, uint8_t * spr, uint32_t linets, int final) {
 	if (!switchZapper) {
 	   int xs, xe;

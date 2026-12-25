@@ -65,5 +65,6 @@ void Mapper451_Init(CartInfo *info) {
 	info->Power =Power;
 	info->SaveGame[0] =PRGptr[0];
 	info->SaveGameLen[0] =PRGsize[0];
+	AddExState(PRGptr[0], PRGsize[0], 0, "FLAS");
 	MapIRQHook =flashrom_cpuCycle;
 }

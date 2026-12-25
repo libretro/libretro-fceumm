@@ -94,6 +94,7 @@ static void M235Restore(int version) {
 }
 
 void Mapper235_Init(CartInfo *info) {
+	unrom = 0;
 	submapper = info->submapper;
 	info->Reset = M235Reset;
 	info->Power = M235Power;

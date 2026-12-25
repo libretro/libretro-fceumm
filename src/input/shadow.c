@@ -33,6 +33,16 @@ typedef struct {
 
 static ZAPPER ZD;
 
+SFORMAT FCEU_ShadowState[] = {
+	{ &ZD.mzx, 4 | FCEUSTATE_RLSB, "SHX " },
+	{ &ZD.mzy, 4 | FCEUSTATE_RLSB, "SHY " },
+	{ &ZD.mzb, 4 | FCEUSTATE_RLSB, "SHB " },
+	{ &ZD.zap_readbit, 4 | FCEUSTATE_RLSB, "SHR " },
+	{ &ZD.bogo, 4 | FCEUSTATE_RLSB, "SHT " },
+	{ &ZD.zaphit, 8 | FCEUSTATE_RLSB, "SHH " },
+	{ 0 }
+};
+
 static void FP_FASTAPASS(3) ZapperFrapper(uint8_t * bg, uint8_t * spr, uint32_t linets, int final) {
 	int xs, xe;
 	int zx, zy;

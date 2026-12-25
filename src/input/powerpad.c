@@ -27,15 +27,22 @@ static char side;
 static uint32_t pprsb[2];
 static uint32_t pprdata[2];
 
+SFORMAT FCEU_PowerpadState[] = {
+	{ &pprsb[0], 4 | FCEUSTATE_RLSB, "PPR0" },
+	{ &pprsb[1], 4 | FCEUSTATE_RLSB, "PPR1" },
+	{ &pprdata[0], 4 | FCEUSTATE_RLSB, "PPD0" },
+	{ &pprdata[1], 4 | FCEUSTATE_RLSB, "PPD1" },
+	{ 0 }
+};
+
 static uint8_t FP_FASTAPASS(1) ReadPP(int w) {
 	uint8_t ret = 0;
+	if (pprsb[w] >= 8)
+		return 0x18;
 	ret |= ((pprdata[w] >> pprsb[w]) & 1) << 3;
 	ret |= ((pprdata[w] >> (pprsb[w] + 8)) & 1) << 4;
-	if (pprsb[w] >= 4) {
+	if (pprsb[w] >= 4)
 		ret |= 0x10;
-		if (pprsb[w] >= 8)
-			ret |= 0x08;
-	}
 	pprsb[w]++;
 	return ret;
 }

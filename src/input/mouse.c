@@ -30,15 +30,25 @@ typedef struct {
 
 static MOUSE Mouse;
 
+SFORMAT FCEU_MouseState[] = {
+	{ &Mouse.mzx, 4 | FCEUSTATE_RLSB, "MS0 " },
+	{ &Mouse.mzy, 4 | FCEUSTATE_RLSB, "MS1 " },
+	{ &Mouse.mzxold, 4 | FCEUSTATE_RLSB, "MS2 " },
+	{ &Mouse.mzyold, 4 | FCEUSTATE_RLSB, "MS3 " },
+	{ &Mouse.readbit, 4 | FCEUSTATE_RLSB, "MS4 " },
+	{ &Mouse.data, 4 | FCEUSTATE_RLSB, "MS5 " },
+	{ 0 }
+};
+
 static void FP_FASTAPASS(1) StrobeMOUSE(int w) {
 	Mouse.readbit = 0;
-	if ((Mouse.mzxold - Mouse.mzx) > 0)
+	if (Mouse.mzxold > Mouse.mzx)
 		Mouse.data |= 0x0C;
-	else if ((Mouse.mzxold - Mouse.mzx) < 0)
+	else if (Mouse.mzxold < Mouse.mzx)
 		Mouse.data |= 0x04;
-	if ((Mouse.mzyold - Mouse.mzy) > 0)
+	if (Mouse.mzyold > Mouse.mzy)
 		Mouse.data |= 0x30;
-	else if ((Mouse.mzyold - Mouse.mzy) < 0)
+	else if (Mouse.mzyold < Mouse.mzy)
 		Mouse.data |= 0x10;
 }
 
@@ -61,13 +71,13 @@ static void FP_FASTAPASS(3) UpdateMOUSE(int w, void *data, int arg) {
 	Mouse.mzx = ptr[0];
 	Mouse.mzy = ptr[1];
 	Mouse.data |= ptr[2];
-	if ((Mouse.mzxold - Mouse.mzx) > 0)
+	if (Mouse.mzxold > Mouse.mzx)
 		Mouse.data |= 0x0C;
-	else if ((Mouse.mzxold - Mouse.mzx) < 0)
+	else if (Mouse.mzxold < Mouse.mzx)
 		Mouse.data |= 0x04;
-	if ((Mouse.mzyold - Mouse.mzy) > 0)
+	if (Mouse.mzyold > Mouse.mzy)
 		Mouse.data |= 0x30;
-	else if ((Mouse.mzyold - Mouse.mzy) < 0)
+	else if (Mouse.mzyold < Mouse.mzy)
 		Mouse.data |= 0x10;
 }
 

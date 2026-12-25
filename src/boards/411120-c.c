@@ -70,20 +70,24 @@ static void BMC411120CPower(void) {
 
 void BMC411120C_Init(CartInfo *info) {
 	isK3088 = 0;
+	reset_flag = 0;
 	GenMMC3_Init(info, 128, 128, 8, 0);
 	pwrap = BMC411120CPW;
 	cwrap = BMC411120CCW;
 	info->Power = BMC411120CPower;
 	info->Reset = BMC411120CReset;
 	AddExState(EXPREGS, 1, 0, "EXPR");
+	AddExState(&reset_flag, 1, 0, "RSTF");
 }
 
 void BMCK3088_Init(CartInfo *info) {
 	isK3088 = 1;
+	reset_flag = 0;
 	GenMMC3_Init(info, 128, 128, 8, 0);
 	pwrap = BMC411120CPW;
 	cwrap = BMC411120CCW;
 	info->Power = BMC411120CPower;
 	info->Reset = BMC411120CReset;
 	AddExState(EXPREGS, 1, 0, "EXPR");
+	AddExState(&reset_flag, 1, 0, "RSTF");
 }

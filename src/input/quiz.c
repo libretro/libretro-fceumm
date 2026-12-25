@@ -24,6 +24,13 @@
 static uint8_t QZVal, QZValR;
 static uint8_t FunkyMode;
 
+SFORMAT FCEU_QuizKingState[] = {
+	{ &QZVal, 1, "QZVL" },
+	{ &QZValR, 1, "QZRT" },
+	{ &FunkyMode, 1, "QZMD" },
+	{ 0 }
+};
+
 static uint8_t FP_FASTAPASS(2) QZ_Read(int w, uint8_t ret) {
 	if (w) {
 		ret |= (QZValR & 0x7) << 2;
@@ -53,6 +60,6 @@ static void FP_FASTAPASS(2) QZ_Update(void *data, int arg) {
 static INPUTCFC QuizKing = { QZ_Read, QZ_Write, QZ_Strobe, QZ_Update, 0, 0 };
 
 INPUTCFC *FCEU_InitQuizKing(void) {
-	QZVal = QZValR = 0;
+	QZVal = QZValR = FunkyMode = 0;
 	return(&QuizKing);
 }

@@ -24,6 +24,13 @@
 static uint32_t bs, bss;
 static uint32_t boop;
 
+SFORMAT FCEU_TopRiderState[] = {
+	{ &bs, 4 | FCEUSTATE_RLSB, "TRBS" },
+	{ &bss, 4 | FCEUSTATE_RLSB, "TRSS" },
+	{ &boop, 4 | FCEUSTATE_RLSB, "TRBP" },
+	{ 0 }
+};
+
 static uint8_t FP_FASTAPASS(2) Read(int w, uint8_t ret) {
 	if (w) {
 		ret |= (bs & 1) << 3;
@@ -47,6 +54,7 @@ static void FP_FASTAPASS(2) Update(void *data, int arg) {
 static INPUTCFC TopRider = { Read, Write, 0, Update, 0, 0 };
 
 INPUTCFC *FCEU_InitTopRider(void) {
+	bs = bss = boop = 0;
 	return(&TopRider);
 }
 

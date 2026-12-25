@@ -35,14 +35,14 @@
  * "boards [first [last]]" runs every mapper instead: a program writes
  * pseudo-random values to the board's registers, and run-ahead must give
  * the pictures, sound and RAM that plain play does, as must the same
- * image when it is loaded again. States with a field
- * of the board's out of range must then load without a crash, which an
- * address sanitizer build shows best. The number of the
- * board is printed before it runs, so a crash names it. It takes about
- * a minute for all of them. "submappers [first [last]]" does the
- * same for submappers 1 to 15, passing over those that play like
- * submapper 0, and "unif src/unif.c [name ...]" for the UNIF boards that
- * file lists. */
+ * image when it is loaded again. A reset must do the same each time the
+ * state before it is loaded. States with a field of the board's out of
+ * range must then load without a crash, which an address sanitizer build
+ * shows best. The number of the board is printed before it runs, so a
+ * crash names it. It takes about a minute for all of them. "submappers
+ * [first [last]]" does the same for submappers 1 to 15, passing over
+ * those that play like submapper 0, and "unif src/unif.c [name ...]" for
+ * the UNIF boards that file lists. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1090,6 +1090,7 @@ typedef struct
    bool (*load_game)(const struct retro_game_info *);
    void (*unload_game)(void);
    void (*run)(void);
+   void (*reset)(void);
    void *(*get_memory_data)(unsigned);
    size_t (*serialize_size)(void);
    bool (*serialize)(void *, size_t);
@@ -1463,13 +1464,27 @@ static void bad_board_states(const unsigned char *good, unsigned char *bad, size
    }
 }
 
+/* A hash of what a reset gives from a state. Menus of multi-game boards
+ * count resets, or change switches at each. */
+static unsigned long reset_from(const unsigned char *state, size_t size)
+{
+   unsigned long h = 1;
+   int i;
+   c.unserialize(state, size);
+   c.reset();
+   for (i = 0; i < 8; i++)
+      h = (h * 31 + board_frame()) & 0xFFFFFFFFUL;
+   return h;
+}
+
 /* Saves after 'warm' frames. */
 static int run_board_from(const char *name, int warm)
 {
    unsigned long plain[BOARD_FRAMES];
    unsigned char *start, *ahead;
    size_t size;
-   int i, diff = -1;
+   unsigned long reset;
+   int i, diff = -1, reset_ok = 1;
 
    if (!load_board())
       return 0;            /* no such board */
@@ -1492,6 +1507,9 @@ static int run_board_from(const char *name, int warm)
          run_frame();
          c.unserialize(ahead, size);
       }
+      reset    = reset_from(start, size);
+      reset_ok = reset_from(start, size) == reset
+         && reset_from(start, size) == reset;
       if (warm == BOARD_FRAMES)
          bad_board_states(start, ahead, size);
    }
@@ -1502,7 +1520,9 @@ static int run_board_from(const char *name, int warm)
    free(ahead);
    if (diff >= 0)
       printf("board %s FAIL: frame %d differs\n", name, diff);
-   return diff >= 0;
+   if (!reset_ok)
+      printf("board %s FAIL: a reset does not follow the state\n", name);
+   return diff >= 0 || !reset_ok;
 }
 
 static int run_board(const char *name)
@@ -1608,6 +1628,7 @@ static int load_core(void *lib)
          || !load_sym(lib, "retro_load_game", &c.load_game)
          || !load_sym(lib, "retro_unload_game", &c.unload_game)
          || !load_sym(lib, "retro_run", &c.run)
+         || !load_sym(lib, "retro_reset", &c.reset)
          || !load_sym(lib, "retro_get_memory_data", &c.get_memory_data)
          || !load_sym(lib, "retro_serialize_size", &c.serialize_size)
          || !load_sym(lib, "retro_serialize", &c.serialize)

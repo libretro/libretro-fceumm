@@ -21,19 +21,29 @@
 #include <string.h>
 #include "share.h"
 
-static int seq, ptr, bit, cnt, have;
+static uint8_t seq, ptr, bit, cnt, have;
 static uint8_t bdata[20];
 
+
+SFORMAT FCEU_BarcodeWorldState[] = {
+	{ &seq, 1, "BWSQ" },
+	{ &ptr, 1, "BWPT" },
+	{ &bit, 1, "BWBT" },
+	{ &cnt, 1, "BWCN" },
+	{ &have, 1, "BWHV" },
+	{ bdata, 20, "BWDT" },
+	{ 0 }
+};
 
 static uint8_t FP_FASTAPASS(2) Read(int w, uint8_t ret) {
 	if (w && have) {
 		switch (seq) {
 		case 0: seq++; ptr = 0; ret |= 0x4; break;
-		case 1: seq++; bit = bdata[ptr]; cnt = 0; ret |= 0x4; break;
+		case 1: seq++; bit = bdata[ptr % sizeof(bdata)]; cnt = 0; ret |= 0x4; break;
 		case 2: ret |= ((bit & 0x01) ^ 0x01) << 2; bit >>= 1; if (++cnt > 7) seq++;
 			break;
 		case 3: if (++ptr > 19) {
-				seq = -1;
+				seq = 0xFF;
 				have = 0;
 		} else
 				seq = 1;
@@ -68,6 +78,7 @@ static void FP_FASTAPASS(2) Update(void *data, int arg) {
 static INPUTCFC BarcodeWorld = { Read, Write, 0, Update, 0, 0 };
 
 INPUTCFC *FCEU_InitBarcodeWorld(void) {
+	seq = ptr = bit = cnt = have = 0;
 	return(&BarcodeWorld);
 }
 

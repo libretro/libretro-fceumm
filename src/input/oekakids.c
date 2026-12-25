@@ -25,6 +25,16 @@ static uint8_t OKValR, LastWR;
 static uint32_t OKData;
 static uint32_t OKX, OKY, OKB;
 
+SFORMAT FCEU_OekaKidsState[] = {
+	{ &OKValR, 1, "OKRT" },
+	{ &LastWR, 1, "OKWR" },
+	{ &OKData, 4 | FCEUSTATE_RLSB, "OKDa" },
+	{ &OKX, 4 | FCEUSTATE_RLSB, "OKX " },
+	{ &OKY, 4 | FCEUSTATE_RLSB, "OKY " },
+	{ &OKB, 4 | FCEUSTATE_RLSB, "OKB " },
+	{ 0 }
+};
+
 static uint8_t FP_FASTAPASS(2) OK_Read(int w, uint8_t ret) {
 	if (w) {
 		ret |= OKValR;
@@ -78,6 +88,7 @@ static void FP_FASTAPASS(2) DrawOeka(uint8_t * buf, int arg) {
 static INPUTCFC OekaKids = { OK_Read, OK_Write, 0, OK_Update, 0, DrawOeka };
 
 INPUTCFC *FCEU_InitOekaKids(void) {
-	OKValR = 0;
+	OKValR = LastWR = 0;
+	OKData = OKX = OKY = OKB = 0;
 	return(&OekaKids);
 }

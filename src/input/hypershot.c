@@ -24,6 +24,12 @@
 static uint8_t HSVal, HSValR;
 
 
+SFORMAT FCEU_HyperShotState[] = {
+	{ &HSVal, 1, "HSVL" },
+	{ &HSValR, 1, "HSRT" },
+	{ 0 }
+};
+
 static uint8_t FP_FASTAPASS(2) HS_Read(int w, uint8_t ret) {
 	if (w) ret |= HSValR;
 

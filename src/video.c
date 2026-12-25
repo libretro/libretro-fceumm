@@ -53,9 +53,9 @@ int FCEU_InitVirtualVideo(void)
 {
    /* 256 bytes per scanline, * 240 scanline maximum, +8 for alignment, */
    if (!XBuf)
-      XBuf = (uint8_t*)(FCEU_malloc(256 * (256 + extrascanlines + 8)));
+      XBuf = (uint8_t*)(FCEU_malloc(256 * (256 + 8)));
    if (!XDBuf)
-      XDBuf = (uint8_t*)(FCEU_malloc(256 * (256 + extrascanlines + 8)));
+      XDBuf = (uint8_t*)(FCEU_malloc(256 * (256 + 8)));
 
    if (!XBuf || !XDBuf)
    {
@@ -65,8 +65,8 @@ int FCEU_InitVirtualVideo(void)
       return 0;
    }
 
-   memset(XBuf, 128, 256 * (256 + extrascanlines + 8));
-   memset(XDBuf, 0, 256 * (256 + extrascanlines + 8));
+   memset(XBuf, 128, 256 * (256 + 8));
+   memset(XDBuf, 0, 256 * (256 + 8));
    return 1;
 }
 

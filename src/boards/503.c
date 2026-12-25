@@ -64,4 +64,5 @@ void Mapper503_Init (CartInfo *info) {
 	info->Power = power;
 	info->Reset = reset;
 	AddExState(&reg, 1, 0, "EXPR");
+	AddExState(&pad, 1, 0, "DPSW");
 }

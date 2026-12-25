@@ -117,4 +117,5 @@ void BMC810131C_Init(CartInfo *info) {
 	info->Reset = BMC810131C_Reset;
 	info->Close = BMC810131C_Close;
 	AddExState(EXPREGS, 1, 0, "EXPR");
+	AddExState(&PPUCHRBus, 1, 0, "PPUC");
 }

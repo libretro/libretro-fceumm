@@ -275,6 +275,7 @@ static void NWCPRGHook(uint32_t A, uint8_t V) {
 }
 
 static void NWCPower(void) {
+	NWCIRQCount = 0;
 	GenMMC1Power();
 	setchr8r(0, 0);
 	nwcdip = 0x20000000 | ((uint32_t)GameInfo->cspecial << 25);
@@ -290,6 +291,7 @@ void Mapper105_Init(CartInfo *info) {
 	MMC1CHRHook4 = NWCCHRHook;
 	MMC1PRGHook16 = NWCPRGHook;
 	MapIRQHook = NWCIRQHook;
+	AddExState(&NWCIRQCount, 4 | FCEUSTATE_RLSB, 0, "NWCC");
 	info->Power = NWCPower;
 	info->Reset = NWCReset;
 }
@@ -496,6 +498,7 @@ static void M374Reset(void) {
 }
 
 void Mapper374_Init(CartInfo *info) {
+	game = 0;
 	GenMMC1Init(info, 128, 128, 0, 0);
 	MMC1CHRHook4 = M374CHR;
 	MMC1PRGHook16 = M374PRG;

@@ -422,6 +422,16 @@ static DECLFR(BarcodeRead) {
 	return (X.DB & 0xE7) | ((x24c02_out | x24c01_out) << 4) | BarcodeOut;
 }
 
+static void BarcodeRestore(int version) {
+	StateRestore(version);
+	BarcodeReadPos &= 0xFF;
+	BarcodeOut &= 0x8;
+	if (BarcodeCycleCount < 0 || BarcodeCycleCount >= 1000)
+		BarcodeCycleCount = 0;
+	/* The last bar is the end. */
+	BarcodeData[255] = 0xFF;
+}
+
 static void M157Power(void) {
 	IRQa = 0;
 	BarcodeData[0] = 0xFF;
@@ -448,7 +458,11 @@ void Mapper157_Init(CartInfo *info) {
 	info->battery = 1;
 	info->SaveGame[0] = x24c0x_data;
 	info->SaveGameLen[0] = 512;
-	GameStateRestore = StateRestore;
+	GameStateRestore = BarcodeRestore;
+	AddExState(BarcodeData, sizeof(BarcodeData), 0, "BCDT");
+	AddExState(&BarcodeReadPos, 4 | FCEUSTATE_RLSB, 0, "BCPS");
+	AddExState(&BarcodeCycleCount, 4 | FCEUSTATE_RLSB, 0, "BCCC");
+	AddExState(&BarcodeOut, 4 | FCEUSTATE_RLSB, 0, "BCOT");
 	AddExState(x24c0x_data, 512, 0, "DATA");
 	AddExState(&x24c01StateRegs, ~0, 0, 0);
 	AddExState(&x24c02StateRegs, ~0, 0, 0);

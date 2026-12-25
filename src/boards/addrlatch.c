@@ -132,6 +132,7 @@ static void BMCD1038Power(void) {
 }
 
 void BMCD1038_Init(CartInfo *info) {
+	dipswitch = 0;
 	Latch_Init(info, BMCD1038Sync, BMCD1038Read, 0x0000, 0x8000, 0xFFFF, 0);
 	info->Reset = BMCD1038Reset;
 	info->Power = BMCD1038Power;
@@ -309,6 +310,7 @@ void Mapper200_Init(CartInfo *info) {
 	Latch_Init(info, M200Sync, NULL, 0x0000, 0x8000, 0xFFFF, 0);
 	info->Power = Mapper200_Power;
 	info->Reset = Mapper200_Reset;
+	AddExState(&dipswitch, 1, 0, "DIPSW");
 }
 
 /*------------------ Map 201 ---------------------------*/

@@ -36,6 +36,7 @@ static SFORMAT stateRegs[] ={
 	{ &scanlineCounter, 1, "SLCN" },
 	{ &scanlineReload,  1, "SLRL" },
 	{ &scanlineIRQ,     1, "SLEN" },
+	{ &lasttime, 4 | FCEUSTATE_RLSB, "LTIM" },
 	{ 0 }
 };
 

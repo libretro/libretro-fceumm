@@ -62,4 +62,5 @@ void Mapper334_Init(CartInfo *info) {
 	info->Power = M334Power;
 	info->Reset = M334Reset;
 	AddExState(EXPREGS, 1, 0, "EXPR");
+	AddExState(&dipswitch, 1, 0, "DPSW");
 }

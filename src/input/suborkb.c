@@ -44,6 +44,13 @@ static const uint16_t matrix[13][2][4] =
 	{ { AK(GRAVE), AK(NUMPAD6), AK(PAUSE), AK(SPACE) },	 { AK(F9), AK(NUMPAD3), AK(DECIMAL), AK(NUMPAD0) } },
 };
 
+SFORMAT FCEU_SuborKBState[] = {
+	{ bufit, sizeof(bufit), "SKBK" },
+	{ &ksmode, 1, "SKBM" },
+	{ &ksindex, 1, "SKBI" },
+	{ 0 }
+};
+
 static void FP_FASTAPASS(1) SuborKB_Write(uint8_t v) {
 	v >>= 1;
 	if (v & 2) {
@@ -55,11 +62,12 @@ static void FP_FASTAPASS(1) SuborKB_Write(uint8_t v) {
 
 static uint8_t FP_FASTAPASS(2) SuborKB_Read(int w, uint8_t ret) {
 	if (w) {
+		const uint16_t *keys = matrix[ksindex % 13][ksmode & 1];
 		int x;
 
 		ret &= ~0x1E;
 		for (x = 0; x < 4; x++)
-			if (bufit[matrix[ksindex][ksmode & 1][x]])
+			if (bufit[keys[x]])
 				ret |= 1 << (x + 1);
 		ret ^= 0x1E;
 	}

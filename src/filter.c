@@ -64,7 +64,7 @@ void SexyFilter2(int32_t *in, int32_t count) {
 		int64_t diff;
 		int64_t dropcurrent;
 
-		diff        = ((int64_t)*in << 16) - sexyfilter2_acc;
+		diff        = (int64_t)*in * 65536 - sexyfilter2_acc;
 		/* Round to nearest instead of truncating toward -inf, so the
 		 * feedback path neither accumulates a sub-LSB downward bias nor
 		 * settles to a stuck negative offset on silence. */

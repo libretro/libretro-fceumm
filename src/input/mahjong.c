@@ -23,6 +23,12 @@
 
 static uint32_t MReal, MRet;
 
+SFORMAT FCEU_MahjongState[] = {
+	{ &MReal, 4 | FCEUSTATE_RLSB, "MJKY" },
+	{ &MRet, 4 | FCEUSTATE_RLSB, "MJRT" },
+	{ 0 }
+};
+
 static uint8_t FP_FASTAPASS(2) MJ_Read(int w, uint8_t ret) {
 	if (w) {
 /*  ret|=(MRet&1)<<1; */

@@ -49,6 +49,13 @@ static const uint16_t matrix[9][2][4] =
 	  { AK(DOWN), AK(SPACE), AK(DELETE), AK(INSERT) } },
 };
 
+SFORMAT FCEU_FKBState[] = {
+	{ bufit, sizeof(bufit), "FKBK" },
+	{ &ksmode, 1, "FKBM" },
+	{ &ksindex, 1, "FKBI" },
+	{ 0 }
+};
+
 static void FP_FASTAPASS(1) FKB_Write(uint8_t v) {
 	v >>= 1;
 	if (v & 2) {
@@ -60,11 +67,12 @@ static void FP_FASTAPASS(1) FKB_Write(uint8_t v) {
 
 static uint8_t FP_FASTAPASS(2) FKB_Read(int w, uint8_t ret) {
 	if (w) {
+		const uint16_t *keys = matrix[ksindex % 9][ksmode & 1];
 		int x;
 
 		ret &= ~0x1E;
 		for (x = 0; x < 4; x++)
-			if (bufit[ matrix[ksindex][ksmode & 1][x] & 0xFF ] || bufit[ matrix[ksindex][ksmode & 1][x] >> 8])
+			if (bufit[keys[x] & 0xFF] || bufit[keys[x] >> 8])
 				ret |= 1 << (x + 1);
 		ret ^= 0x1E;
 	}

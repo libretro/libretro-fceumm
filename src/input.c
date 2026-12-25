@@ -403,6 +403,22 @@ SFORMAT FCEUCTRL_STATEINFO[] = {
 	{ joy_readbit, 2, "JYRB" },
 	{ joy, 4, "JOYS" },
 	{ &LastStrobe, 1, "LSTS" },
+	{ F4ReadBit, 2, "F4RB" },
+	{ FCEU_ZapperState, ~(uint32_t)0, "" },
+	{ FCEU_ShadowState, ~(uint32_t)0, "" },
+	{ FCEU_ArkanoidState, ~(uint32_t)0, "" },
+	{ FCEU_MouseState, ~(uint32_t)0, "" },
+	{ FCEU_BarcodeWorldState, ~(uint32_t)0, "" },
+	{ FCEU_FKBState, ~(uint32_t)0, "" },
+	{ FCEU_SuborKBState, ~(uint32_t)0, "" },
+	{ FCEU_PEC586KBState, ~(uint32_t)0, "" },
+	{ FCEU_MahjongState, ~(uint32_t)0, "" },
+	{ FCEU_FamilyTrainerState, ~(uint32_t)0, "" },
+	{ FCEU_OekaKidsState, ~(uint32_t)0, "" },
+	{ FCEU_TopRiderState, ~(uint32_t)0, "" },
+	{ FCEU_PowerpadState, ~(uint32_t)0, "" },
+	{ FCEU_QuizKingState, ~(uint32_t)0, "" },
+	{ FCEU_HyperShotState, ~(uint32_t)0, "" },
 	{ 0 }
 };
 

@@ -30,6 +30,19 @@ typedef struct {
 static ARK NESArk[2];
 static ARK FCArk;
 
+SFORMAT FCEU_ArkanoidState[] = {
+	{ &NESArk[0].mzx, 4 | FCEUSTATE_RLSB, "AX0 " },
+	{ &NESArk[0].mzb, 4 | FCEUSTATE_RLSB, "AB0 " },
+	{ &NESArk[0].readbit, 4 | FCEUSTATE_RLSB, "AR0 " },
+	{ &NESArk[1].mzx, 4 | FCEUSTATE_RLSB, "AX1 " },
+	{ &NESArk[1].mzb, 4 | FCEUSTATE_RLSB, "AB1 " },
+	{ &NESArk[1].readbit, 4 | FCEUSTATE_RLSB, "AR1 " },
+	{ &FCArk.mzx, 4 | FCEUSTATE_RLSB, "AXF " },
+	{ &FCArk.mzb, 4 | FCEUSTATE_RLSB, "ABF " },
+	{ &FCArk.readbit, 4 | FCEUSTATE_RLSB, "ARF " },
+	{ 0 }
+};
+
 static void StrobeARKFC(void) {
 	FCArk.readbit = 0;
 }
@@ -66,6 +79,7 @@ static INPUTCFC ARKCFC = { ReadARKFC, 0, StrobeARKFC, UpdateARKFC, 0, 0 };
 INPUTCFC *FCEU_InitArkanoidFC(void) {
 	FCArk.mzx = 98;
 	FCArk.mzb = 0;
+	FCArk.readbit = 0;
 	return(&ARKCFC);
 }
 
@@ -96,5 +110,6 @@ static INPUTC ARKC = { ReadARK, 0, StrobeARK, UpdateARK, 0, 0 };
 INPUTC *FCEU_InitArkanoid(int w) {
 	NESArk[w].mzx = 98;
 	NESArk[w].mzb = 0;
+	NESArk[w].readbit = 0;
 	return(&ARKC);
 }
