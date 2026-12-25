@@ -43,6 +43,10 @@ void FCEU_CheatResetRAM(void) {
 		CheatRPtrs[x] = 0;
 }
 
+void FCEU_CheatResetMap(void) {
+	memset(MMapPtrs, 0, sizeof(MMapPtrs));
+}
+
 void FCEU_CheatAddRAM(int s, uint32_t A, uint8_t *p) {
 	uint32_t AB = A >> 10;
 	int x;
@@ -82,26 +86,44 @@ struct CHEATF *cheats = 0, *cheatsl = 0;
 #define CHEATC_NOSHOW   0xC000
 
 static uint16_t *CheatComp = 0;
-static int savecheats;
 
 static DECLFR(SubCheatsRead) {
-	CHEATF_SUBFAST *s = SubCheats;
-	int x = numsubcheats;
+	const CHEATF_SUBFAST *s = SubCheats;
+	const CHEATF_SUBFAST *end = SubCheats + numsubcheats;
+	int pv = -1;
 
-	do {
-		if (s->addr == A) {
-			if (s->compare >= 0) {
-				uint8_t pv = s->PrevRead(A);
+	/* Several codes may share an address, one for each bank's value. */
+	for (; s < end; s++) {
+		if (s->addr != A)
+			continue;
+		if (s->compare < 0)
+			return(s->val);
+		if (pv < 0)
+			pv = s->PrevRead(A);
+		if (pv == s->compare)
+			return(s->val);
+	}
+	return((uint8_t)pv);
+}
 
-				if (pv == s->compare)
-					return(s->val);
-				else
-					return(pv);
-			} else return(s->val);
+readfunc FCEU_CheatGetHandler(int32_t a, readfunc installed) {
+	int x;
+
+	if (installed == SubCheatsRead)
+		for (x = 0; x < numsubcheats; x++)
+			if (SubCheats[x].addr == a)
+				return SubCheats[x].PrevRead;
+	return installed;
+}
+
+void FCEU_CheatSetHandlers(int32_t start, int32_t end, readfunc func) {
+	int x;
+
+	for (x = 0; x < numsubcheats; x++)
+		if (SubCheats[x].addr >= start && SubCheats[x].addr <= end) {
+			SubCheats[x].PrevRead = func;
+			*FCEU_ReadSlot(SubCheats[x].addr) = SubCheatsRead;
 		}
-		s++;
-	} while (--x);
-	return(0);	/* We should never get here. */
 }
 
 static void RebuildSubCheats(void) {
@@ -109,19 +131,17 @@ static void RebuildSubCheats(void) {
 	struct CHEATF *c = cheats;
 
 	for (x = 0; x < numsubcheats; x++)
-		SetReadHandler(SubCheats[x].addr, SubCheats[x].addr, SubCheats[x].PrevRead);
+		*FCEU_ReadSlot(SubCheats[x].addr) = SubCheats[x].PrevRead;
 
 	numsubcheats = 0;
 	while (c) {
 		if (c->type == 1 && c->status) {
-			if (GetReadHandler(c->addr) == SubCheatsRead) {
-				/* Prevent a catastrophe by this check. */
-			} else if (numsubcheats < (int)(sizeof(SubCheats) / sizeof(SubCheats[0]))) {
+			if (numsubcheats < (int)(sizeof(SubCheats) / sizeof(SubCheats[0]))) {
 				SubCheats[numsubcheats].PrevRead = GetReadHandler(c->addr);
 				SubCheats[numsubcheats].addr = c->addr;
 				SubCheats[numsubcheats].val = c->val;
 				SubCheats[numsubcheats].compare = c->compare;
-				SetReadHandler(c->addr, c->addr, SubCheatsRead);
+				*FCEU_ReadSlot(c->addr) = SubCheatsRead;
 				numsubcheats++;
 			} else {
 				/* SubCheats[] table is full; further substitution
@@ -137,8 +157,12 @@ static void RebuildSubCheats(void) {
 	}
 }
 
-void FCEU_PowerCheats() {
-	numsubcheats = 0;	/* Quick hack to prevent setting of ancient read addresses. */
+/* Before the handlers are all set anew, at power. */
+void FCEU_SuspendCheats(void) {
+	numsubcheats = 0;
+}
+
+void FCEU_PowerCheats(void) {
 	RebuildSubCheats();
 }
 
@@ -169,21 +193,6 @@ static int AddCheatEntry(char *name, uint32_t addr, uint8_t val, int compare, in
 		cheats = cheatsl = temp;
 
 	return(1);
-}
-
-void FCEU_LoadGameCheats(void)
-{
-   numsubcheats = savecheats = 0;
-   RebuildSubCheats();
-}
-
-void FCEU_FlushGameCheats(void) {
-	if (CheatComp)
-   {
-		free(CheatComp);
-		CheatComp = 0;
-	}
-	RebuildSubCheats();	/* Remove memory handlers. */
 }
 
 void FCEU_ResetCheats(void)
@@ -223,7 +232,6 @@ int FCEUI_AddCheat(const char *name, uint32_t addr, uint8_t val, int compare, in
 		free(t);
 		return(0);
 	}
-	savecheats = 1;
 	RebuildSubCheats();
 	return(1);
 }
@@ -261,7 +269,6 @@ int FCEUI_DelCheat(uint32_t which) {
 		x++;
 	}
 
-	savecheats = 1;
 	RebuildSubCheats();
 
 	return(1);
@@ -273,8 +280,11 @@ void FCEU_ApplyPeriodicCheats(void) {
 
 	for (;; ) {
 		if (cur->status && !(cur->type))
-			if (CheatRPtrs[cur->addr >> 10])
-				CheatRPtrs[cur->addr >> 10][cur->addr] = cur->val;
+			if (CheatRPtrs[cur->addr >> 10]) {
+				uint8_t *p = &CheatRPtrs[cur->addr >> 10][cur->addr];
+				if (cur->compare < 0 || cur->compare == *p)
+					*p = cur->val;
+			}
 		if (cur->next)
 			cur = cur->next;
 		else
@@ -386,10 +396,11 @@ int FCEUI_DecodeGG(const char *str, uint16_t *a, uint8_t *v, int *c) {
 }
 
 int FCEUI_DecodePAR(const char *str, uint16_t *a, uint8_t *v, int *c, int *type) {
-	int boo[4];
+	unsigned boo[4];
 	if (strlen(str) != 8) return(0);
 
-	sscanf(str, "%02x%02x%02x%02x", boo, boo + 1, boo + 2, boo + 3);
+	if (sscanf(str, "%02x%02x%02x%02x", boo, boo + 1, boo + 2, boo + 3) != 4)
+		return(0);
 
 	*c = -1;
 
@@ -447,7 +458,6 @@ int FCEUI_SetCheat(uint32_t which, const char *name, int32_t a, int32_t v, int c
 				next->compare = compare;
 			next->type = type;
 
-			savecheats = 1;
 			RebuildSubCheats();
 
 			return(1);
@@ -466,7 +476,6 @@ int FCEUI_ToggleCheat(uint32_t which) {
 	while (next) {
 		if (x == which) {
 			next->status = !next->status;
-			savecheats = 1;
 			RebuildSubCheats();
 			return(next->status);
 		}

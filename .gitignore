@@ -21,3 +21,9 @@ runahead_state_test.nes
 input_state
 input_state.exe
 input_state_test.nes
+cheats
+cheats.exe
+cheats_test.nes
+cheats_test.fds
+dipswitch
+dipswitch.exe

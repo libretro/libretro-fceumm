@@ -1077,7 +1077,7 @@ static VSUNIGAME *vsgame = NULL;
 static char *core_key[MAX_CORE_OPTIONS];
 static unsigned dipswitch_type = DPSW_NONE;
 static unsigned numCoreOptions = 0;
-static unsigned numValues[MAX_VALUES] = {0};
+static unsigned numValues[MAX_CORE_OPTIONS] = {0};
 static uint8_t dipswitchPreset = 0;
 
 static const char *str_to_corekey(char *s)
@@ -1222,7 +1222,7 @@ static void update_dipswitch_vsuni(void)
       unsigned index_value;
 
       var.key = key;
-      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) == 0)
+      if (!environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) || !var.value)
          continue;
 
       for (index_value = 0; index_value < numValues[index_key]; index_value++)
@@ -1309,6 +1309,8 @@ void set_dipswitch_variables(unsigned current_index, struct retro_core_option_v2
    unsigned index = current_index;
    int dipsw_size = 0;
 
+   dipswitch_type = DPSW_NONE;
+
    /* VSUNI Dipswitch */
    if (GameInfo->type == GIT_VSUNI)
    {
@@ -1319,6 +1321,7 @@ void set_dipswitch_variables(unsigned current_index, struct retro_core_option_v2
          unsigned i, j;
 
          numCoreOptions = 0;
+         memset(numValues, 0, sizeof(numValues));
          dipswitch_type = DPSW_VSUNI;
 
          /* Initialize dipswitch struct with empty values */
@@ -1361,9 +1364,6 @@ void set_dipswitch_variables(unsigned current_index, struct retro_core_option_v2
       }
       return;
    }
-
-   dipswitch_type = DPSW_NONE;
-   return;
 }
 
 void update_dipswitch(void)

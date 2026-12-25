@@ -226,7 +226,7 @@ void FCEU_FDSSelect(void) {
 		FCEUD_DispMessage(RETRO_LOG_WARN, 2000, "Eject disk before selecting");
 		return;
 	}
-	SelectDisk = ((SelectDisk + 1) % TotalSides) & 3;
+	SelectDisk = (SelectDisk + 1) % TotalSides;
 	FCEU_DispMessage(RETRO_LOG_INFO, 2000, "Disk %d of %d Side %s Selected",
 			1 + (SelectDisk >> 1), (TotalSides + 1) >> 1, (SelectDisk & 1) ? "B" : "A");
 }

@@ -3600,68 +3600,62 @@ void retro_cheat_reset(void)
 
 void retro_cheat_set(unsigned index, bool enabled, const char *code)
 {
-   char name[256];
-   char temp[1024];
-   char *codepart;
+   static const char separators[] = "+,;._ ";
    uint16_t a;
    uint8_t  v;
-   int    c;
-   int    type = 1;
+   int      c;
 
-   if (code == NULL)
+   if (code == NULL || !enabled)
       return;
 
-   /* Cheat strings can be arbitrarily long (multiple codes joined by
-    * separators). The previous strcpy into a 256-byte stack buffer was
-    * trivially overflowable. Use strlcpy and a larger buffer; truncate
-    * if necessary rather than overflow. */
-   strlcpy(name, "N/A", sizeof(name));
-   strlcpy(temp, code, sizeof(temp));
-   codepart = strtok(temp, "+,;._ ");
-
-   while (codepart)
+   /* One string may join any number of codes. */
+   while (*(code += strspn(code, separators)))
    {
-      size_t codepart_len = strlen(codepart);
+      char codepart[12];
+      size_t codepart_len = strcspn(code, separators);
+      int type            = 1;
+
+      /* The longest code has 10 characters. */
+      strlcpy(codepart, code, codepart_len < sizeof(codepart)
+            ? codepart_len + 1 : sizeof(codepart));
+      code += codepart_len;
+
       if ((codepart_len == 7) && (codepart[4]==':'))
       {
          /* raw code in xxxx:xx format */
          log_cb.log(RETRO_LOG_DEBUG, "Cheat code added: '%s' (Raw)\n", codepart);
-         codepart[4] = '\0';
          a = strtoul(codepart, NULL, 16);
          v = strtoul(codepart + 5, NULL, 16);
          c = -1;
          /* Zero-page addressing modes don't go through the normal read/write handlers in FCEU, so
           * we must do the old hacky method of RAM cheats. */
          if (a < 0x0100) type = 0;
-         FCEUI_AddCheat(name, a, v, c, type);
+         FCEUI_AddCheat("N/A", a, v, c, type);
       }
       else if ((codepart_len == 10) && (codepart[4] == '?') && (codepart[7] == ':'))
       {
          /* raw code in xxxx?xx:xx */
          log_cb.log(RETRO_LOG_DEBUG, "Cheat code added: '%s' (Raw)\n", codepart);
-         codepart[4] = '\0';
-         codepart[7] = '\0';
          a = strtoul(codepart, NULL, 16);
          v = strtoul(codepart + 8, NULL, 16);
          c = strtoul(codepart + 5, NULL, 16);
          /* Zero-page addressing modes don't go through the normal read/write handlers in FCEU, so
           * we must do the old hacky method of RAM cheats. */
          if (a < 0x0100) type = 0;
-         FCEUI_AddCheat(name, a, v, c, type);
+         FCEUI_AddCheat("N/A", a, v, c, type);
       }
-      else if (GGisvalid(codepart) && FCEUI_DecodeGG(codepart, &a, &v, &c))
+      else if ((codepart_len < sizeof(codepart)) && GGisvalid(codepart) && FCEUI_DecodeGG(codepart, &a, &v, &c))
       {
-         FCEUI_AddCheat(name, a, v, c, type);
+         FCEUI_AddCheat("N/A", a, v, c, type);
          log_cb.log(RETRO_LOG_DEBUG, "Cheat code added: '%s' (GG)\n", codepart);
       }
-      else if (FCEUI_DecodePAR(codepart, &a, &v, &c, &type))
+      else if ((codepart_len < sizeof(codepart)) && FCEUI_DecodePAR(codepart, &a, &v, &c, &type))
       {
-         FCEUI_AddCheat(name, a, v, c, type);
+         FCEUI_AddCheat("N/A", a, v, c, type);
          log_cb.log(RETRO_LOG_DEBUG, "Cheat code added: '%s' (PAR)\n", codepart);
       }
       else
          log_cb.log(RETRO_LOG_DEBUG, "Invalid or unknown code: '%s'\n", codepart);
-      codepart = strtok(NULL,"+,;._ ");
    }
 }
 

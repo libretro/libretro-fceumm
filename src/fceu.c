@@ -118,12 +118,16 @@ void FlushGenieRW(void)
    RWWrap = 0;
 }
 
-readfunc FASTAPASS(1) GetReadHandler(int32_t a)
+readfunc *FCEU_ReadSlot(int32_t a)
 {
 	if (a >= 0x8000 && RWWrap)
-		return AReadG[a - 0x8000];
-	else
-		return ARead[a];
+		return &AReadG[a - 0x8000];
+	return &ARead[a];
+}
+
+readfunc FASTAPASS(1) GetReadHandler(int32_t a)
+{
+	return FCEU_CheatGetHandler(a, *FCEU_ReadSlot(a));
 }
 
 void FASTAPASS(3) SetReadHandler(int32_t start, int32_t end, readfunc func)
@@ -144,6 +148,8 @@ void FASTAPASS(3) SetReadHandler(int32_t start, int32_t end, readfunc func)
 	else
 		for (x = end; x >= start; x--)
 			ARead[x] = func;
+
+	FCEU_CheatSetHandlers(start, end, func);
 }
 
 writefunc FASTAPASS(1) GetWriteHandler(int32_t a)
@@ -206,8 +212,7 @@ void FCEUI_CloseGame(void)
    if (GameInfo->name)
       free(GameInfo->name);
    GameInfo->name = 0;
-   if (GameInfo->type != GIT_NSF)
-      FCEU_FlushGameCheats();
+   FCEU_ResetCheats();
    GameInterface(GI_CLOSE);
    ResetExState(0, 0);
    FCEU_CloseGenie();
@@ -229,6 +234,7 @@ void ResetGameLoaded(void)
 		GameExpSound.Kill();
 	memset(&GameExpSound, 0, sizeof(GameExpSound));
 
+	FCEU_CheatResetMap();
 	MapIRQHook = NULL;
 	MMC5Hack = 0;
 	PEC586Hack = 0;
@@ -308,7 +314,6 @@ endlseq:
 
    if (GameInfo->type != GIT_NSF) {
       FCEU_LoadGamePalette();
-      FCEU_LoadGameCheats();
    }
 
    FCEU_ResetPalette();
@@ -445,6 +450,7 @@ void PowerNES(void)
 
 	encryptOpcodes =0;
 
+	FCEU_SuspendCheats();
 	FCEU_CheatResetRAM();
 	FCEU_CheatAddRAM(2, 0, RAM);
 

@@ -57,6 +57,8 @@ extern uint8_t MMC5HackSPPage;
 extern uint8_t RAM[0x800];
 
 extern readfunc ARead[0x10000];
+/* The entry of the read handler table that serves an address. */
+readfunc *FCEU_ReadSlot(int32_t a);
 extern writefunc BWrite[0x10000];
 
 extern void (*GameInterface)(int h);
