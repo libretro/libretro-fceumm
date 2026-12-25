@@ -39,7 +39,7 @@ static void Sync(void) {
 		setprg16(0xC000, (regs[1] >> 5) & 7);
 	}
 	setmirror((regs[1] & 8) >> 3 ^ 1);
-	setchr8((regs[0] & 7) | (regs[1] & 7) | ((regs[0] & 0x40) >> 3));
+	setchr8(((regs[0] & 0x40) >> 3) | (regs[1] & 4) | ((regs[0] & 0x80 ? regs[1] : regs[0]) & 3));
 }
 
 static DECLFR(M57Read) {

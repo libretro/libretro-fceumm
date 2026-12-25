@@ -41,7 +41,7 @@ static DECLFR(Mapper221_ReadOB)
 static void sync(void) {
 	uint8_t prg =reg[0] >>(submapper == 1? 2: 3) &0x40 | reg[0] >>2 &0x38 | reg[1] &0x07;
 	SetReadHandler(0x8000, 0xFFFF, (uint32_t)(prg <<14) >=PRGsize[0]? Mapper221_ReadOB: CartBR); /* Selecting unpopulated banks results in open bus */
-	if (reg[0] &(submapper == 1? 0x200: 0x100)) { /* UNROM */
+	if (submapper == 1? !!(reg[0] &0x200): (reg[0] &0x102) == 0x102) { /* UNROM */
 		setprg16(0x8000, prg);
 		setprg16(0xC000, prg |7);
 	} else
@@ -51,8 +51,8 @@ static void sync(void) {
 		setprg16(0x8000, prg);
 		setprg16(0xC000, prg);
 	}
-	setchr8(0);
 	SetupCartCHRMapping(0, CHRptr[0], 0x2000, submapper ==1? !(reg[0] &0x0400): !(reg[1] &0x0008));
+	setchr8(0);
 	setmirror(reg[0] &0x0001? MI_H: MI_V);
 }
 

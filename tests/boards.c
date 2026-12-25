@@ -1,4 +1,4 @@
-/* Which banks boards built around the MMC3 select, with generated images (no
+/* Which banks multicarts and boards with an MMC3 select, with generated images (no
  * external ROMs).
  *
  * The image makes the writes of a case, then keeps reading which 8 KiB PRG
@@ -10,13 +10,13 @@
  * Linux:
  *   cc -std=c89 -pedantic -Wall -O1 \
  *      -Isrc/drivers/libretro/libretro-common/include \
- *      tests/mmc3_boards.c -o mmc3_boards -ldl
- *   ./mmc3_boards ./fceumm_libretro.so
+ *      tests/boards.c -o boards -ldl
+ *   ./boards ./fceumm_libretro.so
  * MSYS2 MINGW64:
  *   cc -std=c89 -pedantic -Wall -O1 \
  *      -Isrc/drivers/libretro/libretro-common/include \
- *      tests/mmc3_boards.c -o mmc3_boards.exe
- *   ./mmc3_boards.exe ./fceumm_libretro.dll */
+ *      tests/boards.c -o boards.exe
+ *   ./boards.exe ./fceumm_libretro.dll */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,7 +30,7 @@
 #define LIB_OPEN(p)    dlopen((p), RTLD_NOW | RTLD_LOCAL)
 #endif
 
-#define ROM_NAME  "mmc3_boards_test.nes"
+#define ROM_NAME  "boards_test.nes"
 #define PRG_BANK  0x2000
 #define CHR_BANK  0x0400
 #define PROGRAM   0x1000   /* where in every PRG bank it is stored */
@@ -38,11 +38,12 @@
 #define CODE_SIZE 0x0300
 #define RESULT    0x0200   /* PRG numbers, then CHR numbers of two bytes */
 #define IRQ_SEEN  0x0040
-#define NAMETABLE 0x0220   /* what $2000 has after 1 went there and 2 to $2400 */
+#define NAMETABLE 0x0220   /* what $2000-$2C00 have after 1 to 4 went there */
 #define NUMBER    0x1FF0
 
-#define VERTICAL   1
-#define HORIZONTAL 2
+#define VERTICAL   0x3434
+#define HORIZONTAL 0x2244
+#define LAST_ALONE 0x3334
 
 #define X     (-1)         /* any */
 #define RAM   0xEE         /* what is written to CHR RAM */
@@ -64,10 +65,33 @@ typedef struct
    write_t writes[24];
    int prg_banks[4];
    int chr_banks[8];
-   int mirroring;          /* VERTICAL, HORIZONTAL or 0 for any */
+   int mirroring;          /* a digit for each nametable, or 0 for any */
 } case_t;
 
 static const case_t cases[] = {
+   { "57: CHR bits from one register", 57, -1, 8, 16, { { 0x8000, 0x02 }, { 0x8800, 0x01 } },
+      { X, X, X, X }, { 0x10, 0x11, X, X, X, X, X, X } },
+   { "57: or from the other", 57, -1, 8, 16, { { 0x8000, 0xC2 }, { 0x8800, 0x05 } },
+      { X, X, X, X }, { 0x68, 0x69, X, X, X, X, X, X } },
+   { "137: one CHR register for all", 137, -1, 4, 8,
+      { { 0x4100, 0 }, { 0x4101, 3 }, { 0x4100, 1 }, { 0x4101, 5 }, { 0x4100, 7 }, { 0x4101, 1 } },
+      { X, X, X, X }, { 3, 3, X, X, X, X, X, X }, HORIZONTAL },
+   { "144: the ROM wins at $8000 too", 144, -1, 8, 16, { { 0x9FF1, 0xFF }, { 0x8000, 0xFF } },
+      { 0, 1, 2, 3 }, { 0, 1, X, X, X, X, X, X } },
+   { "150: L-shaped mirroring", 150, -1, 4, 8,
+      { { 0x4100, 2 }, { 0x4101, 1 }, { 0x4100, 7 }, { 0x4101, 0 } },
+      { 0, 1, 2, 3 }, { X, X, X, X, X, X, X, X }, LAST_ALONE },
+   { "188: no expansion ROM", 188, -1, 8, 0, { { 0x8000, 0x22 } },
+      { 0x0E, 0x0F, 0x0E, 0x0F }, { X, X, X, X, X, X, X, X }, HORIZONTAL },
+   { "188: with one", 188, -1, 16, 0, { { 0x8000, 0x02 } },
+      { 0x14, 0x15, 0x0E, 0x0F }, { X, X, X, X, X, X, X, X }, VERTICAL },
+   { "221: UNROM needs both bits", 221, -1, 16, 0, { { 0x8100, 0 }, { 0xC002, 0 } },
+      { 4, 5, 4, 5 }, { X, X, X, X, X, X, X, X } },
+   { "221: CHR RAM is protected at once", 221, -1, 16, 0,
+      { { 0x1000, RAM }, { 0xC008, 0 }, { 0x1000, 0 } },
+      { X, X, X, X }, { X, X, X, X, RAM, X, X, X } },
+   { "233: L-shaped mirroring", 233, -1, 64, 0, { { 0x8000, 0x02 } },
+      { 4, 5, 6, 7 }, { X, X, X, X, X, X, X, X }, LAST_ALONE },
    { "121: A12 selects the half of CHR", 121, -1, 16, 64,
       { { 0x8000, 0 }, { 0x8001, 8 }, { 0x8000, 2 }, { 0x8001, 5 } },
       { X, X, X, X }, { 8, 9, X, X, 0x105, X, X, X } },
@@ -291,14 +315,18 @@ static int write_program(const case_t *t)
       op_abs(0xAD, 0x8000 + i * PRG_BANK + NUMBER);
       op_abs(0x8D, RESULT + i);
    }
-   ppu_addr(0x2000);
-   store(0x2007, VERTICAL);
-   ppu_addr(0x2400);
-   store(0x2007, HORIZONTAL);
-   ppu_addr(0x2000);
-   op_abs(0xAD, 0x2007);
-   op_abs(0xAD, 0x2007);
-   op_abs(0x8D, NAMETABLE);
+   for (i = 0; i < 4; i++)
+   {
+      ppu_addr(0x2000 + i * 0x400);
+      store(0x2007, i + 1);
+   }
+   for (i = 0; i < 4; i++)
+   {
+      ppu_addr(0x2000 + i * 0x400);
+      op_abs(0xAD, 0x2007);
+      op_abs(0xAD, 0x2007);
+      op_abs(0x8D, NAMETABLE + i);
+   }
    for (i = 0; i < 8; i++)
    {
       ppu_addr(i * CHR_BANK);
@@ -490,10 +518,16 @@ static int as_expected(const case_t *t)
          ok = 0;
       }
    }
-   if (t->mirroring && t->mirroring != (int)ram(NAMETABLE))
+   if (t->mirroring)
    {
-      printf("  mirroring is the other one\n");
-      ok = 0;
+      int got = 0;
+      for (i = 0; i < 4; i++)
+         got = got << 4 | (int)(ram(NAMETABLE + i) & 0x0F);
+      if (got != t->mirroring)
+      {
+         printf("  mirroring is %04x, not %04x\n", (unsigned)got, (unsigned)t->mirroring);
+         ok = 0;
+      }
    }
    return ok;
 }

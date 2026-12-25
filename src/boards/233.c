@@ -48,7 +48,7 @@ static void Sync(void) {
 	}
 
 	switch ((latche >> 6) & 3) {
-	case 0: setmirror(MI_0); break;
+	case 0: setmirrorw(0, 0, 0, 1); break;
 	case 1: setmirror(MI_V); break;
 	case 2: setmirror(MI_H); break;
 	case 3: setmirror(MI_1); break;

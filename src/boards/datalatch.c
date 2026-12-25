@@ -162,8 +162,20 @@ void Mapper11_Init(CartInfo *info) {
 	Latch_Init(info, M11Sync, 0, 0x8000, 0xFFFF, 0, 0);
 }
 
+/* The ROM wins bus conflicts, and D0 is always its. */
+static DECLFW(M144Write) {
+	latche = CartBR(A) & (V | 1);
+	WSync();
+}
+
+static void M144Power(void) {
+	LatchPower();
+	SetWriteHandler(0x8000, 0xFFFF, M144Write);
+}
+
 void Mapper144_Init(CartInfo *info) {
-	Latch_Init(info, M11Sync, 0, 0x8001, 0xFFFF, 0, 0);
+	Latch_Init(info, M11Sync, 0, 0x8000, 0xFFFF, 0, 0);
+	info->Power = M144Power;
 }
 
 /*------------------ Map 13 ---------------------------*/

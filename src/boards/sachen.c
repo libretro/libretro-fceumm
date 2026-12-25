@@ -44,7 +44,7 @@ static void S8259Synco(void) {
 			case 01: setchr2(0x800 * x, bank); break;
 			case 02: bank = (bank << 2) | (x & 3); setchr2(0x800 * x, bank); break;
 			case 03:
-				bank = latch[x] & 7;
+				bank = latch[latch[7] & 1 ? 0 : x] & 7;
 				switch (x & 3) {
 				case 01: bank |= (latch[4] & 1) << 4; break;
 				case 02: bank |= (latch[4] & 2) << 3; break;
@@ -57,7 +57,7 @@ static void S8259Synco(void) {
 		}
 	}
 	if (latch[7] &1)
-		setmirror(MI_V);
+		setmirror(mapperNum == 137? MI_H: MI_V);
 	else
 	switch(latch[7] >>1 &3) {
 		case 0: setmirror(mapperNum == 137? MI_H: MI_V); break;
@@ -256,18 +256,18 @@ void TCA01_Init(CartInfo *info) {
 static void S74LS374NSynco(void) {
 	uint32_t chrBank;
 	if (mapperNum == 150)
-		chrBank = (latch[6] & 3) | ((latch[4] << 2) & 4) | (latch[2] << 3);
+		chrBank = (latch[6] & 3) | ((latch[4] << 2) & 4) | ((latch[2] & 1) << 3);
 	else
 		chrBank = (latch[2] & 1) | ((latch[4] << 1) & 2) | (latch[6] << 2);
 
-	setprg32(0x8000, (latch[2] & 1) | latch[5]);
+	setprg32(0x8000, mapperNum == 150 ? latch[5] & 3 : (latch[2] & 1) | latch[5]);
 	setchr8(chrBank);
 
 	switch ((latch[7] >> 1) & 3) {
-	case 0: setmirrorw(0, 1, 1, 1); break;
+	case 0: setmirrorw(0, 0, 0, 1); break;
 	case 1: setmirror(MI_H); break;
 	case 2: setmirror(MI_V); break;
-	case 3: setmirror(MI_0); break;
+	case 3: setmirror(MI_1); break;
 	}
 }
 

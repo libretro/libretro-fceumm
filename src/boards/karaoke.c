@@ -24,13 +24,11 @@ extern uint32_t ROM_size;
 static uint8_t latche;
 
 static void Sync(void) {
-	if (latche) {
-		if (latche & 0x10)
-			setprg16(0x8000, (latche & 7));
-		else
-			setprg16(0x8000, (latche & 7) | 8);
-	} else
-		setprg16(0x8000, 7 + (ROM_size >> 4));
+	if (latche & 0x10)
+		setprg16(0x8000, latche & 7);
+	else /* the expansion ROM, or the last bank without it */
+		setprg16(0x8000, ROM_size > 8 ? (latche & 7) | 8 : 7);
+	setmirror(latche & 0x20 ? MI_H : MI_V);
 }
 
 static DECLFW(M188Write) {
