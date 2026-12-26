@@ -50,6 +50,7 @@ static DECLFW(LH32Write) {
 
 static void LH32Power(void) {
 	FDSSoundPower();
+	reg = 0;
 	Sync();
 	SetReadHandler(0x6000, 0xFFFF, CartBR);
 	SetWriteHandler(0xC000, 0xDFFF, CartBW);

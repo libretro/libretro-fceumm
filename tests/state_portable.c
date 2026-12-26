@@ -21,8 +21,8 @@
  *   ./state_portable.exe ./fceumm_libretro.dll
  *
  * A big-endian build is checked the same way, with the core and this built
- * by, for example, "powerpc-linux-gnu-gcc -DMSB_FIRST" and run by
- * qemu-ppc-static. */
+ * by, for example, "powerpc-linux-gnu-gcc" and run by qemu-ppc-static.
+ * No -DMSB_FIRST: the core finds the byte order itself. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

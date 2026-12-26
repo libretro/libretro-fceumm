@@ -24,6 +24,18 @@
 
 #include <stdint.h>
 
+/* The host's byte order, for a build that does not give it. Compilers
+ * too old for __BYTE_ORDER__ have __BIG_ENDIAN__ on such a host. */
+#ifndef MSB_FIRST
+#if defined(__BIG_ENDIAN__)
+#define MSB_FIRST 1
+#elif defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__)
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define MSB_FIRST 1
+#endif
+#endif
+#endif
+
 /* The custom int8/int16/int32/int64/uint8/uint16/uint32/uint64 typedefs
  * that lived here have been replaced throughout the codebase with the
  * C99 stdint.h equivalents (int8_t/uint8_t/etc). This header is kept
