@@ -313,6 +313,13 @@ static DECLFW(Write5000)
       CartBW(A, V);
 }
 
+static DECLFR(Read5000) /* Only used by submapper 2 (FS005) */
+{
+   if (!FK23_ENABLED)
+      return CartBR(A); /* the WRAM that Write5000 stores to */
+   return X.DB;
+}
+
 static DECLFW(Write8000)
 {
    latch = V;
@@ -467,6 +474,8 @@ static void Power(void)
    {
       SetReadHandler(0x6000, 0x7FFF, CartBR);
       SetWriteHandler(0x6000, 0x7FFF, CartBW);
+      if (subType == 2)
+         SetReadHandler(0x5000, 0x5FFF, Read5000);
       FCEU_CheatAddRAM((WRAMSIZE >> 10) < 8 ? (WRAMSIZE >> 10) : 8, 0x6000, WRAM);
    }
 }
