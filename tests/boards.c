@@ -956,6 +956,41 @@ static void test_168(void)
    check(ok, none.name);
 }
 
+/* Counts until there is an interrupt. */
+static void count_code(void)
+{
+   unsigned loop;
+   op(0xA9, 0x00);
+   op(0x85, 0x42);
+   op(0x85, 0x43);
+   op(0x58, 0xEA);                              /* cli */
+   loop = CODE + pc;
+   op(0xE6, 0x42);
+   op(0xD0, 0x02);
+   op(0xE6, 0x43);
+   op_abs(0x4C, loop);
+}
+
+/* These can count cycles instead of scanlines. */
+static void test_cycle_counters(void)
+{
+   static const case_t t[] = {
+      { "24: counts cycles", 24, -1, 8, 8, { { 0xF000, 0 }, { 0xF001, 6 } },
+         { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 },
+      { "85: counts cycles", 85, -1, 8, 8, { { 0xE010, 0 }, { 0xF000, 6 } },
+         { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 } };
+   unsigned i;
+
+   own_code = count_code;
+   for (i = 0; i < 2; i++)
+   {
+      int const ok = play(&t[i]) && ram(IRQ_SEEN) && !ram(0x43) && ram(0x42) > 10 && ram(0x42) < 40;
+      c.unload_game();
+      check(ok, t[i].name);
+   }
+   own_code = NULL;
+}
+
 static void test_irq(void)
 {
    int ok = play(&m91) && ram(IRQ_SEEN);
@@ -1003,6 +1038,7 @@ int main(int argc, char **argv)
    test_latch();
    test_low();
    test_168();
+   test_cycle_counters();
    test_irq();
 
    c.deinit();

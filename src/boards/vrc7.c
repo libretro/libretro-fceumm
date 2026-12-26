@@ -163,15 +163,16 @@ static DECLFW(VRC7Write) {
 		case 0xE000: mirr = V & 3; Sync(); break;
 		case 0xE010: IRQLatch = V; X6502_IRQEnd(FCEU_IQEXT); break;
 		case 0xF000:
-			IRQa = V & 2;
-			IRQd = V & 1;
+			/* bit 2 has it count cycles instead of scanlines */
+			IRQa = (V & 2) ? V & 6 : 0;
+			IRQd = V & 5;
 			if (V & 2)
 				IRQCount = IRQLatch;
 			CycleCount = 0;
 			X6502_IRQEnd(FCEU_IQEXT);
 			break;
 		case 0xF010:
-			IRQa = IRQd;
+			IRQa = (IRQd & 1) ? IRQd : 0;
 			X6502_IRQEnd(FCEU_IQEXT);
 			break;
 		}
@@ -192,7 +193,13 @@ static void VRC7Close(void) {
 }
 
 static void VRC7IRQHook(int a) {
-	if (IRQa) {
+	if (IRQa & 4) {
+		IRQCount += a;
+		while (IRQCount >= 0x100) {
+			IRQCount += IRQLatch - 0x100;
+			X6502_IRQBegin(FCEU_IQEXT);
+		}
+	} else if (IRQa) {
 		CycleCount += a * 3;
 		while (CycleCount >= 341) {
 			CycleCount -= 341;
@@ -206,6 +213,8 @@ static void VRC7IRQHook(int a) {
 }
 
 static int32_t VRC7IRQAhead(void) {
+	if (IRQa & 4)
+		return (IRQCount < 0xFF) ? 0x100 - IRQCount : 1;
 	return IRQa ? X6502_ScanlinesAhead(341 - CycleCount, 0x100 - IRQCount) : X6502_NEVER;
 }
 
