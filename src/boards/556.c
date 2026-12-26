@@ -90,6 +90,9 @@ static void power (void) {
 	rIdx = 0;
 	SetReadHandler(0x6000, 0xFFFF, CartBR);
 	SetWriteHandler(0x5000, 0x5FFF, writeReg);
+	reg[2] = 0x8F; /* both chips start clean, whatever ran before */
+	applyMode(1);
+	reg[2] = 0x0F;
 	applyMode(1);
 	if (PRGsize[0x10]) FCEU_CheatAddRAM((PRGsize[0x10] >> 10) < 8 ? (PRGsize[0x10] >> 10) : 8, 0x6000, PRGptr[0x10]);
 }
