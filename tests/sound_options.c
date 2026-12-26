@@ -5,9 +5,10 @@
  * output filters turn into silence. Any volume must keep it silent, also
  * after a state saved at another one is loaded, and so must the low-pass
  * filter. Volumes must scale the sound of a second image, that plays a
- * tone. No option may change the size of a state, since run-ahead, rewind
- * and netplay ask for it once, and a state saved after the change must
- * play on as the game does.
+ * tone, and a third one that has the sound of a disk system must play at
+ * the right pitch. No option may change the size of a state, since
+ * run-ahead, rewind and netplay ask for it once, and a state saved after
+ * the change must play on as the game does.
  *
  * Linux:
  *   cc -std=c89 -pedantic -Wall -O1 \
@@ -136,12 +137,31 @@ static int write_rom(int tone)
       0xA9, 0x80, 0x8D, 0x02, 0x40,
       0xA9, 0x00, 0x8D, 0x03, 0x40,
       0x4C, 0x1B, 0xC0 };
+   static const unsigned char disk[] = {         /* a mapper with the sound of a disk system */
+      0x78, 0xD8,
+      0xA9, 0x80, 0x8D, 0x89, 0x40,             /* the wave: half of it high */
+      0xA2, 0x1F, 0xA9, 0x3F,
+      0x9D, 0x60, 0x40, 0xCA, 0x10, 0xFA,
+      0xA9, 0x00, 0x8D, 0x89, 0x40,
+      0xA9, 0xA0, 0x8D, 0x80, 0x40,             /* the loudest */
+      0xA9, 0x90, 0x8D, 0x84, 0x40,             /* a gain of 16 */
+      0xA9, 0x80, 0x8D, 0x87, 0x40,             /* the table is halted */
+      0xA9, 0x20, 0x8D, 0x85, 0x40,             /* 32: that is, up by a half */
+      0xA9, 0x00, 0x8D, 0x82, 0x40,
+      0xA9, 0x04, 0x8D, 0x83, 0x40,             /* 437 Hz without */
+      0x4C, 0x34, 0xC0 };
    FILE *f;
    int ok;
 
    memset(rom, 0, sizeof(rom));
    memcpy(rom, "NES\x1A\x01\x01", 6);
-   if (tone)
+   if (tone == 2)
+   {
+      rom[6] = 0xA0;                            /* 42 */
+      rom[7] = 0x20;
+      memcpy(rom + 16, disk, sizeof(disk));
+   }
+   else if (tone)
       memcpy(rom + 16, square, sizeof(square));
    else
       memcpy(rom + 16, level, sizeof(level));
@@ -319,6 +339,29 @@ static void test_tone(void)
    c.unload_game();
 }
 
+/* The modulator of a disk system bends the pitch also while its table is
+ * halted. */
+static void test_bend(void)
+{
+   char what[80];
+   int middle, rises = 0;
+   size_t i;
+
+   if (!load_rom(2))
+   {
+      check(0, "load");
+      return;
+   }
+   run(30);
+   run(30);
+   middle = peak() / 2;
+   for (i = 2; i < sound_len; i += 2)
+      rises += sound[i] > middle && sound[i - 2] <= middle;
+   sprintf(what, "%s: a bent tone of a disk system", quality);
+   check(middle > 250 && rises >= 322 && rises <= 332, what);
+   c.unload_game();
+}
+
 static void test_size(void)
 {
    static const char *const qualities[] = { "Low", "High", "Very High" };
@@ -403,6 +446,7 @@ int main(int argc, char **argv)
       quality = qualities[i];
       test_level();
       test_tone();
+      test_bend();
       test_size();
    }
 

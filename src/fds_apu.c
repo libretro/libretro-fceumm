@@ -135,6 +135,7 @@ void FDSSoundStateAdd(void) {
 
 static void RenderSound(void);
 static void RenderSoundHQ(void);
+static void FDSModUpdateOutput(void);
 
 static void FDSSoundUpdate(void) {
 	if (FSettings.SndRate) {
@@ -195,6 +196,7 @@ static DECLFW(FDSSReg3Write) {
 
 	if (fdso.EnvUnits[EMOD].control & ENV_CTRL_DISABLE)
 		fdso.EnvUnits[EMOD].volume = fdso.EnvUnits[EMOD].speed;
+	FDSModUpdateOutput();
 }
 
 static DECLFW(FDSSReg4Write) {
@@ -202,6 +204,7 @@ static DECLFW(FDSSReg4Write) {
 
 	fdso.sweep_bias = (V & 0x7F) << 4;
 	fdso.mod_pos    = 0;
+	FDSModUpdateOutput();
 }
 
 static DECLFW(FDSSReg5Write) {
@@ -271,6 +274,7 @@ static INLINE void FDSEnvStep(FDSENVUNIT *e) {
 static void FDSDoEnv(void) {
 	FDSEnvStep(&fdso.EnvUnits[EVOL]);
 	FDSEnvStep(&fdso.EnvUnits[EMOD]);
+	FDSModUpdateOutput();
 }
 
 static INLINE int32_t sign_x_to_s32(int n, int32_t v) {
@@ -316,13 +320,13 @@ static int FDSDoModulator(void) {
 }
 
 static INLINE void FDSDoCarrier(void) {
-	int32_t cur_cwave_freq = (int32_t)(fdso.cwave_freq << 6);
+	/* What $4084 and $4085 set bends the pitch even while $4087 has the
+	 * table halted. */
+	int32_t cur_cwave_freq = (int32_t)(fdso.cwave_freq << 6) +
+		(int32_t)fdso.cwave_freq * fdso.mod_output;
 
-	if (!fdso.mod_disabled) {
-		cur_cwave_freq += (int32_t)fdso.cwave_freq * fdso.mod_output;
-		if (cur_cwave_freq < 0)
-			cur_cwave_freq = 0;
-	}
+	if (cur_cwave_freq < 0)
+		cur_cwave_freq = 0;
 	fdso.cwave_pos += cur_cwave_freq;
 }
 
