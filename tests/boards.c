@@ -218,6 +218,10 @@ static const case_t cases[] = {
    { "556: a VRC4 with nothing of the last game", 556, 0, 64, 128,
       { { 0x5000, 0 }, { 0x5000, 0x10 }, { 0x5000, 0x9F }, { 0x5000, 0x30 }, { 0x8000, 5 }, { 0xB00A, 3 } },
       { 0x15, 0x10, 0x1E, 0x1F }, { 0x100, 0x103, 0x102, 0x103, 0x104, 0x105, 0x106, 0x107 } },
+   { "342: PRG at $C000 of mapper 83", 342, 0, 64, 0,
+      { { 0x5001, 8 }, { 0x5002, 0x70 }, { 0x5003, 0 }, { 0x5004, 0 }, { 0x5006, 3 }, { 0x5007, 0xC3 },
+        { 0x8100, 0x10 }, { 0x8300, 3 }, { 0x8301, 4 }, { 0x8302, 5 } },
+      { 0x13, 0x14, 0x15, 0x1F }, { X, X, X, X, X, X, X, X } },
    { "345: one nametable alone", 345, 0, 32, 0, { { 0x6000, 0x30 } },
       { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0x4444 },
    { "218: tiles are in the RAM of the nametables", 218, -1, 2, 0, { { 0x8000, 0 } },
@@ -240,6 +244,16 @@ static const case_t mmc3  = { "", 4, -1, 16, 32,
 static const case_t m91 = { "91: an interrupt after a count", 91, 1, 16, 64,
       { { 0x6007, 0x20 }, { 0x7006, 0 }, { 0x7007, 0 }, { 0x7002, 0 } },
       { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+
+/* An FME-7, whose counter can run without giving interrupts */
+static const case_t fme7 = { "342: an interrupt of an FME-7", 342, 0, 16, 0,
+   { { 0x5003, 0x80 }, { 0x5006, 0x19 }, { 0x5007, 0x80 }, { 0x8000, 14 }, { 0xA000, 0 }, { 0x8000, 15 },
+     { 0xA000, 8 }, { 0x8000, 13 }, { 0xA000, 0x81 } },
+   { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+static const case_t fme7_off = { "342: and none if only its counter is on", 342, 0, 16, 0,
+   { { 0x5003, 0x80 }, { 0x5006, 0x19 }, { 0x5007, 0x80 }, { 0x8000, 14 }, { 0xA000, 0 }, { 0x8000, 15 },
+     { 0xA000, 8 }, { 0x8000, 13 }, { 0xA000, 0x80 } },
+   { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
 
 /* ---- frontend ---- */
 
@@ -413,7 +427,7 @@ static int write_program(const case_t *t)
       op_abs(0xAD, 0x2007);
       op_abs(0x8D, RESULT + 5 + i * 2);
    }
-   if (t == &m91 || t->writes[0].addr == 0xC000) /* wait for an interrupt */
+   if (t == &m91 || t == &fme7 || t == &fme7_off || t->writes[0].addr == 0xC000) /* wait for an interrupt */
    {
       store(0x2000, 0x08);
       store(0x2001, 0x18);
@@ -1004,6 +1018,12 @@ static void test_irq(void)
    ok = play(&mmc3) && ram(IRQ_SEEN);
    c.unload_game();
    check(ok, "4: interrupts, after a game without");
+   ok = play(&fme7) && ram(IRQ_SEEN);
+   c.unload_game();
+   check(ok, fme7.name);
+   ok = play(&fme7_off) && !ram(IRQ_SEEN);
+   c.unload_game();
+   check(ok, fme7_off.name);
 }
 
 int main(int argc, char **argv)

@@ -1786,7 +1786,7 @@ static DECLFW(COOLGIRL_WRITE) {
 					{
 					case 0x00: SET_BITS(prg_bank_a, "7:0", V, "7:0"); break; /* 2'b00: prg_bank_a[7:0] <= cpu_data_in[7:0]; */
 					case 0x01: SET_BITS(prg_bank_b, "7:0", V, "7:0"); break; /* 2'b01: prg_bank_b[7:0] <= cpu_data_in[7:0]; */
-					case 0x02: SET_BITS(prg_bank_b, "7:0", V, "7:0"); break; /* 2'b10: prg_bank_c[7:0] <= cpu_data_in[7:0]; */
+					case 0x02: SET_BITS(prg_bank_c, "7:0", V, "7:0"); break; /* 2'b10: prg_bank_c[7:0] <= cpu_data_in[7:0]; */
 					case 0x03: SET_BITS(prg_bank_6000, "7:0", V, "7:0"); break; /*2'b11: prg_bank_6000[7:0] <= cpu_data_in[7:0]; */
 					}
 				}
@@ -2032,7 +2032,7 @@ static void COOLGIRL_CpuCounter(int a) {
 			/* {carry, fme7_irq_value[15:0]} = {0'b0, fme7_irq_value[15:0]} - 1'b1; */
 			mapper69_irq_value--;
 			/* if (fme7_irq_enabled && carry) fme7_irq_out = 1; */
-			if (mapper69_irq_value == 0xFFFF) X6502_IRQBegin(FCEU_IQEXT);
+			if (mapper69_irq_enabled && mapper69_irq_value == 0xFFFF) X6502_IRQBegin(FCEU_IQEXT);
 		}
 
 		/* Mapper #18 */
