@@ -96,7 +96,7 @@ static void check_file(const char *path)
          struct stat st;
          char hidden[MAX_PATH_LEN + 208];
 
-         sprintf(hidden, "%s/%s", dirs[i], p);
+         sprintf(hidden, "%.511s/%.200s", dirs[i], p);
          if (stat(hidden, &st))
             continue;
          printf("FAIL: <%s> in %s is %s\n", p, path, hidden);
@@ -117,11 +117,14 @@ static void walk(const char *path)
    {
       struct stat st;
       size_t len = strlen(e->d_name);
+      size_t dir = strlen(path);
       char sub[MAX_PATH_LEN];
 
-      if (e->d_name[0] == '.' || strlen(path) + len + 2 > sizeof(sub))
+      if (e->d_name[0] == '.' || dir + len + 2 > sizeof(sub))
          continue;
-      sprintf(sub, "%s/%s", path, e->d_name);
+      memcpy(sub, path, dir);
+      sub[dir] = '/';
+      memcpy(sub + dir + 1, e->d_name, len + 1);
       if (stat(sub, &st))
          continue;
       if (S_ISDIR(st.st_mode))
