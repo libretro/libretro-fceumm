@@ -213,6 +213,8 @@ static const case_t cases[] = {
    { "450: a latch, though the last game had RAM", 450, 0, 32, 64,
       { { 0x6000, 1 }, { 0x8000, 3 }, { 0xB000, 5 } },
       { 0x13, 0x10, 0x1E, 0x1F }, { 0x85, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87 } },
+   { "350: games after the first 512 KiB", 350, 0, 64, 1, { { 0x8000, 0x60 }, { 0xC000, 1 } },
+      { 0x42, 0x43, 0x4E, 0x4F }, { X, X, X, X, X, X, X, X } },
    { "345: one nametable alone", 345, 0, 32, 0, { { 0x6000, 0x30 } },
       { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0x4444 },
    { "218: tiles are in the RAM of the nametables", 218, -1, 2, 0, { { 0x8000, 0 } },

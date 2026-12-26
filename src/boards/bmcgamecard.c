@@ -34,7 +34,6 @@ static uint8_t latche, m350;
 static SFORMAT StateRegs[] =
 {
 	{ &latche, 1, "LATC" },
-	{ &m350, 1, "M350" },
 	{ 0 }
 };
 
