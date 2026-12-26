@@ -280,7 +280,7 @@ static void FASTAPASS(1) SetInputStuff(int x)
          JPorts[x] = &DummyJPort;
          break;
       case SI_GAMEPAD:
-         if (GameInfo->type == GIT_VSUNI)
+         if (GameInfo && GameInfo->type == GIT_VSUNI) /* it may come before a game */
             JPorts[x] = &GPCVS;
          else
             JPorts[x] = &GPC;

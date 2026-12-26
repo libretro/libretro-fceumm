@@ -35,6 +35,7 @@
 #include "x6502.h"
 
 #include "general.h"
+#include "boards/cartram.h"
 
 /*
 		This file contains all code for coordinating the mapping in of the
@@ -125,6 +126,7 @@ void ResetCartMapping(void) {
 		MMC5SPRVPage[x] = MMC5BGVPage[x] = VPageR[x] = nothing - 0x400 * x;
 	}
 	CartFourScreenRAM = NULL;
+	WRAMSize = 0; /* not every board sets it, and VRC2 boards differ without */
 }
 
 void SetupCartPRGMapping(int chip, uint8_t *p, uint32_t size, int ram) {
