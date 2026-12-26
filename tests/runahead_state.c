@@ -42,7 +42,12 @@
  * crash names it. It takes about a minute for all of them. "submappers
  * [first [last]]" does the same for submappers 1 to 15, passing over
  * those that play like submapper 0, and "unif src/unif.c [name ...]" for
- * the UNIF boards that file lists. */
+ * the UNIF boards that file lists.
+ *
+ * "after [orders]" looks for what one game leaves behind for the next:
+ * every mapper, with PRG RAM, without, and with CHR RAM, plays in a core
+ * loaded for it alone, then after others in one session, in 8 or that
+ * many shuffled orders. Both must give the same. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,9 +57,11 @@
 #ifdef _WIN32
 #include <windows.h>
 #define LIB_OPEN(p)    ((void *)LoadLibraryA(p))
+#define LIB_CLOSE(l)   FreeLibrary((HMODULE)(l))
 #else
 #include <dlfcn.h>
 #define LIB_OPEN(p)    dlopen((p), RTLD_NOW | RTLD_LOCAL)
+#define LIB_CLOSE(l)   dlclose(l)
 #endif
 
 #define ROM_NAME     "runahead_state_test.nes"
@@ -1364,8 +1371,12 @@ static unsigned long board_frame(void)
    return frame_hash;
 }
 
-static int write_ines(unsigned mapper, unsigned submapper)
+/* What the image has besides PRG */
+enum { WITH_RAM, WITHOUT_RAM, WITH_CHR_RAM, NUM_KINDS };
+
+static int write_ines_kind(unsigned mapper, unsigned submapper, int kind)
 {
+   size_t size = sizeof(board_rom);
    memset(board_rom, 0, 16);
    memcpy(board_rom, "NES\x1A", 4);
    board_rom[4]  = BOARD_PRG / 0x4000;
@@ -1373,8 +1384,20 @@ static int write_ines(unsigned mapper, unsigned submapper)
    board_rom[6]  = (unsigned char)((mapper & 0x0F) << 4 | 1);
    board_rom[7]  = (unsigned char)((mapper & 0xF0) | 0x08);
    board_rom[8]  = (unsigned char)(submapper << 4 | mapper >> 8);
-   board_rom[10] = 0x07;   /* 8 KiB of PRG RAM */
-   return write_file(ROM_NAME, board_rom, sizeof(board_rom));
+   if (kind != WITHOUT_RAM)
+      board_rom[10] = 0x07;   /* 8 KiB of PRG RAM */
+   if (kind == WITH_CHR_RAM)
+   {
+      board_rom[5]  = 0;
+      board_rom[11] = 0x07;   /* 8 KiB */
+      size         -= BOARD_CHR;
+   }
+   return write_file(ROM_NAME, board_rom, size);
+}
+
+static int write_ines(unsigned mapper, unsigned submapper)
+{
+   return write_ines_kind(mapper, submapper, WITH_RAM);
 }
 
 static int unif_chunk(FILE *f, const char *id, const void *data, unsigned long size)
@@ -1645,6 +1668,69 @@ static int load_core(void *lib)
    return 1;
 }
 
+/* Every mapper after others, against a core of its own. */
+#define AFTER_MAPPERS 768
+#define AFTER_GAMES   (AFTER_MAPPERS * NUM_KINDS)
+
+static int run_after(const char *path, int orders)
+{
+   static const char *const kinds[NUM_KINDS] = {
+      "with PRG RAM", "without PRG RAM", "with CHR RAM" };
+   static unsigned long alone[AFTER_GAMES];
+   static unsigned short list[AFTER_GAMES];
+   static unsigned char failed[AFTER_GAMES];
+   unsigned long seed = 1;
+   unsigned g, n, count = 0;
+   void *lib;
+   int fail = 0;
+
+   for (g = 0; g < AFTER_GAMES; g++)
+   {
+      if (g / NUM_KINDS == DISK_MAPPER)
+         continue;
+      if (!write_ines_kind(g / NUM_KINDS, 0, g % NUM_KINDS)
+            || !(lib = LIB_OPEN(path)) || !load_core(lib))
+         return 1;
+      if ((alone[g] = board_start()))
+         list[count++] = (unsigned short)g;
+      c.deinit();
+      LIB_CLOSE(lib);
+   }
+   if (!count || !(lib = LIB_OPEN(path)) || !load_core(lib))
+      return 1;
+   while (orders--)
+   {
+      int before = -1;
+      for (n = count; n > 1; n--)
+      {
+         unsigned short swap = list[n - 1];
+         seed        = (seed * 1103515245UL + 12345UL) & 0x7FFFFFFFUL;
+         g           = (unsigned)((seed >> 8) % n);
+         list[n - 1] = list[g];
+         list[g]     = swap;
+      }
+      for (n = 0; n < count; n++)
+      {
+         g = list[n];
+         if (!write_ines_kind(g / NUM_KINDS, 0, g % NUM_KINDS))
+            return 1;
+         if (board_start() != alone[g] && !failed[g])
+         {
+            printf("board %u %s FAIL: plays differently after board %d %s\n",
+                  g / NUM_KINDS, kinds[g % NUM_KINDS], before / NUM_KINDS,
+                  before < 0 ? "" : kinds[before % NUM_KINDS]);
+            fflush(stdout);
+            failed[g] = 1;
+            fail      = 1;
+         }
+         before = (int)g;
+      }
+   }
+   printf("after: %u games\n", count);
+   c.deinit();
+   return fail;
+}
+
 int main(int argc, char **argv)
 {
    void *lib;
@@ -1655,6 +1741,15 @@ int main(int argc, char **argv)
    {
       fprintf(stderr, "usage: %s core [case ...]\n", argv[0]);
       return 2;
+   }
+   if (argc > 2 && !strcmp(argv[2], "after"))
+   {
+      quality = "Low";
+      build_boards();
+      fail = run_after(argv[1], argc > 3 ? atoi(argv[3]) : 8);
+      remove(ROM_NAME);
+      printf(fail ? "FAIL\n" : "PASS\n");
+      return fail;
    }
    boards = argc > 2 && (!strcmp(argv[2], "boards")
          || !strcmp(argv[2], "submappers")

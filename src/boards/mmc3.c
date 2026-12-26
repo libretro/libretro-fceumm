@@ -295,6 +295,7 @@ void GenMMC3Close(void) {
 
 void GenMMC3_Init(CartInfo *info, int prg, int chr, int wram, int battery) {
 	isRevB = 1;
+	mmc3opts = 0;
 	pwrap = GENPWRAP;
 	cwrap = GENCWRAP;
 	mwrap = GENMWRAP;

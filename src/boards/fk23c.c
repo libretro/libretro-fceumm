@@ -480,6 +480,9 @@ static void Close(void)
    if (CHRRAM)
       FCEU_gfree(CHRRAM);
    CHRRAM = NULL;
+
+   /* Not every Init sets both */
+   WRAMSIZE = CHRRAMSIZE = 0;
 }
 
 static void StateRestore(int version)

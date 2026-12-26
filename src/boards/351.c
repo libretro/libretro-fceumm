@@ -132,6 +132,10 @@ static void power (void) {
 	SetReadHandler(0x6000, 0xFFFF, CartBR);
 	SetWriteHandler(0x5000, 0x5FFF, writeReg);
 	SetWriteHandler(0x4025, 0x4025, writeFDSMirroring);
+	/* All three chips: the game may select any of them without a clear */
+	for (reg[0] = 3; reg[0] >= 2; reg[0]--)
+		applyMode(1);
+	reg[0] = 0;
 	applyMode(1);
 }
 
