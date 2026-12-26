@@ -485,9 +485,39 @@ static void COOLGIRL_Sync(void) {
 	COOLGIRL_Sync_Mirroring();
 }
 
+/* Where in the kept part of the flash a CPU address is, or -1 if that is
+ * in the ROM. */
+static int32_t COOLGIRL_Flash_Addr(uint32_t A) {
+	uint32_t bank;
+	switch (prg_mode & 7)
+	{
+	default:
+	case 0:
+		bank = (((A & 0x4000) ? prg_bank_c_mapped : prg_bank_a_mapped) & ~1) | ((A >> 13) & 1);
+		break;
+	case 1:
+		bank = (((A & 0x4000) ? prg_bank_a_mapped : prg_bank_c_mapped) & ~1) | ((A >> 13) & 1);
+		break;
+	case 4:
+	case 5:
+		switch ((A >> 13) & 3)
+		{
+		case 0: bank = (prg_mode & 1) ? prg_bank_c_mapped : prg_bank_a_mapped; break;
+		case 1: bank = prg_bank_b_mapped; break;
+		case 2: bank = (prg_mode & 1) ? prg_bank_a_mapped : prg_bank_c_mapped; break;
+		default: bank = prg_bank_d_mapped; break;
+		}
+		break;
+	case 6: bank = (prg_bank_b_mapped & ~3) | ((A >> 13) & 3); break;
+	case 7: bank = (prg_bank_a_mapped & ~3) | ((A >> 13) & 3); break;
+	}
+	if (bank < 0x20000 - SAVE_FLASH_SIZE / 1024 / 8)
+		return -1;
+	return ((bank << 13) | (A & 0x1FFF)) % SAVE_FLASH_SIZE;
+}
+
 static DECLFW(COOLGIRL_Flash_Write) {
-	int sector;
-	uint32_t i, flash_addr;
+	int32_t flash_addr = COOLGIRL_Flash_Addr(A);
 	if (flash_state < sizeof(flash_buffer_a) / sizeof(flash_buffer_a[0]))
 	{
 		flash_buffer_a[flash_state] = A & 0xFFF;
@@ -511,10 +541,8 @@ static DECLFW(COOLGIRL_Flash_Write) {
 			(flash_buffer_a[4] == 0x0555) && (flash_buffer_v[4] == 0x55) &&
 			(flash_buffer_v[5] == 0x30))
 		{
-			sector = prg_bank_a_mapped * 0x2000 / FLASH_SECTOR_SIZE;
-			flash_addr = sector * FLASH_SECTOR_SIZE;
-			for (i = flash_addr; i < flash_addr + FLASH_SECTOR_SIZE; i++)
-				SAVE_FLASH[i % SAVE_FLASH_SIZE] = 0xFF;
+			if (flash_addr >= 0)
+				memset(SAVE_FLASH + flash_addr / FLASH_SECTOR_SIZE * FLASH_SECTOR_SIZE, 0xFF, FLASH_SECTOR_SIZE);
 			flash_state = 0;
 		}	
 
@@ -524,14 +552,9 @@ static DECLFW(COOLGIRL_Flash_Write) {
 			(flash_buffer_a[1] == 0x0555) && (flash_buffer_v[1] == 0x55) &&
 			(flash_buffer_a[2] == 0x0AAA) && (flash_buffer_v[2] == 0xA0))
 		{
-			sector = prg_bank_a_mapped * 0x2000 / FLASH_SECTOR_SIZE;
-			flash_addr = prg_bank_a_mapped * 0x2000 + (A % 0x8000);
-			if (SAVE_FLASH[flash_addr % SAVE_FLASH_SIZE] != 0xFF) {
-				FCEU_PrintError("Error: can't write to 0x%08x, flash sector is not erased.\n", flash_addr);
-			}
-			else {
-				SAVE_FLASH[flash_addr % SAVE_FLASH_SIZE] = V;
-			}
+			/* only erasing sets bits */
+			if (flash_addr >= 0)
+				SAVE_FLASH[flash_addr] &= V;
 			flash_state = 0;
 		}
 	}
@@ -2282,10 +2305,12 @@ void COOLGIRL_Init(CartInfo *info) {
 		}
 	}
 
-	CFI = (uint8_t*)FCEU_gmalloc(sizeof(cfi_data) * 2);
+	/* less than 2K can't be mapped */
+	CFI = (uint8_t*)FCEU_gmalloc(2048);
 	for (i = 0; i < sizeof(cfi_data); i++)
 		CFI[i * 2] = CFI[i * 2 + 1] = cfi_data[i];
-	SetupCartPRGMapping(CFI_CHIP, CFI, sizeof(cfi_data) * 2, 0);
+	RepeatChip(CFI, sizeof(cfi_data) * 2, 2048);
+	SetupCartPRGMapping(CFI_CHIP, CFI, 2048, 0);
 
 	ExState(sram_enabled, "SREN");
 	ExState(sram_page, "SRPG");

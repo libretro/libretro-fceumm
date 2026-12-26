@@ -504,7 +504,7 @@ static int write_rom(const case_t *t)
    {
       rom[7] |= 0x08;
       rom[8]  = (unsigned char)(t->submapper << 4 | t->mapper >> 8);
-      rom[10] = 0x07;                           /* 8 KiB of PRG RAM */
+      rom[10] = (battery > 1) ? battery << 4 : 7; /* 8 KiB of PRG RAM, or what is saved */
    }
    for (bank = 0; bank < prg / PRG_BANK; bank++)
    {
@@ -1089,6 +1089,78 @@ static void test_irq(void)
    check(ok, fme7_off.name);
 }
 
+/* What $8123 and $8022 have, which flash can change */
+static void flash_code(void)
+{
+   unsigned const loop = CODE + pc;
+   op_abs(0xAD, 0x8123);
+   op_abs(0x8D, NAMETABLE + 8);
+   op_abs(0xAD, 0x8022);
+   op_abs(0x8D, NAMETABLE + 9);
+   op_abs(0x4C, loop);
+}
+
+/* The menu of 342 keeps what games save in a flash chip. In the save, that
+ * comes after 32 KiB of RAM. */
+static void test_flash(void)
+{
+#define LAST_32K  { 0x5000, 0xFF }, { 0x5001, 0xFE }
+#define UNLOCK(n) { 0x8AAA, 0xAA }, { 0x8555, 0x55 }, { 0x8AAA, n }
+#define NOTHING   { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0
+   static const case_t program = { "342: writes to its flash", 342, 0, 16, 0,
+      { LAST_32K, { 0x5007, 0x0C }, UNLOCK(0xA0), { 0x8123, 0x5A }, UNLOCK(0xA0), { 0x8123, 0xF3 } }, NOTHING };
+   static const case_t rom = { "342: PRG can't be written", 342, 0, 16, 0,
+      { { 0x5007, 0x0C }, UNLOCK(0xA0), { 0x9FF0, 0x55 }, UNLOCK(0x80), { 0x8AAA, 0xAA }, { 0x8555, 0x55 },
+        { 0x8000, 0x30 } }, NOTHING };
+   static const case_t id = { "342: the flash says what it is", 342, 0, 16, 0,
+      { { 0x5007, 0x0C }, { 0x8AAA, 0x98 } }, NOTHING };
+#undef LAST_32K
+#undef UNLOCK
+#undef NOTHING
+   enum { size = 0x808000 };
+   unsigned char *save;
+   void *state;
+   size_t state_size;
+   unsigned i;
+   int ok;
+
+   battery  = 9;                                /* 32 KiB, as on the board */
+   own_code = flash_code;
+   ok       = play(&program) && c.get_memory_size(RETRO_MEMORY_SAVE_RAM) == size;
+   save     = ok ? (unsigned char *)c.get_memory_data(RETRO_MEMORY_SAVE_RAM) : NULL;
+   ok       = save && save[size - 0x8000 + 0x123] == 0x52 && ram(NAMETABLE + 8) == 0x52;
+   c.unload_game();
+   check(ok, program.name);
+
+   ok   = write_rom(&rom) && load_game(ROM_NAME) && c.get_memory_size(RETRO_MEMORY_SAVE_RAM) == size;
+   save = ok ? (unsigned char *)c.get_memory_data(RETRO_MEMORY_SAVE_RAM) : NULL;
+   if (save)
+   {
+      memset(save, 0x77, size);
+      for (i = 0; i < 10; i++)
+         c.run();
+      ok = save[0x8000] == 0x77 && save[0x8000 + 0x1FF0] == 0x77;
+   }
+   c.unload_game();
+   check(ok && save, rom.name);
+
+   ok         = play(&id) && ram(NAMETABLE + 9) == 'R';
+   check(ok, id.name);
+   state_size = c.serialize_size();
+   state      = malloc(state_size);
+   ok         = state && c.serialize(state, state_size);
+   c.unload_game();
+   ok         = ok && play(&program) && ram(NAMETABLE + 9) != 'R' && c.unserialize(state, state_size);
+   for (i = 0; i < 3; i++)
+      c.run();
+   ok         = ok && ram(NAMETABLE + 9) == 'R';
+   free(state);
+   c.unload_game();
+   check(ok, "342: a state has all of it");
+   own_code = NULL;
+   battery  = 0;
+}
+
 int main(int argc, char **argv)
 {
    void *lib = LIB_OPEN(argc > 1 ? argv[1] : "./fceumm_libretro.so");
@@ -1123,6 +1195,7 @@ int main(int argc, char **argv)
    test_168();
    test_cycle_counters();
    test_scrambled();
+   test_flash();
    test_irq();
 
    c.deinit();

@@ -125,7 +125,7 @@ static void (*SPostSave)(void);
 
 /* static int SaveStateStatus[10]; */
 
-static SFORMAT SFMDATA[64];
+static SFORMAT SFMDATA[128]; /* 342 has over 80 */
 int SFEXINDEX;
 
 /* Convenience aliases for the SFORMAT 's' field bit layout. The
@@ -760,8 +760,8 @@ void AddExState(void *v, uint32_t s, int type, char *desc)
       if (SFMDATA[i].v == v && !strncmp(SFMDATA[i].desc, desc ? desc : "", 4))
          return;
    /* Need at least one slot for the new entry plus one for the terminator.
-    * If we're already at the second-to-last slot (62), we can write the
-    * entry there and the terminator at slot 63, but no further entries
+    * If we're already at the second-to-last slot, we can write the
+    * entry there and the terminator at the last one, but no further entries
     * may be added. Beyond that, drop the entry to avoid silently
     * overwriting the previous one with the terminator. */
    if (SFEXINDEX >= (int)(sizeof(SFMDATA) / sizeof(SFMDATA[0])) - 1)
