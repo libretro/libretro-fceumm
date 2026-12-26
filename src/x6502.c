@@ -77,8 +77,12 @@ static uint8_t DecryptOpcode(uint8_t b1) {
 		return b1;
 	case 12:
 		return (b1 & ~0xC6) | ((b1 >> 1) & 0x42) | ((b1 << 1) & 0x84);
+	case 13:
+		return (b1 & ~0x12) | ((b1 >> 3) & 0x02) | ((b1 << 3) & 0x10);
 	case 14:
 		return (b1 & ~0xC0) | ((b1 >> 1) & 0x40) | ((b1 << 1) & 0x80);
+	case 15:
+		return (b1 & ~0x60) | ((b1 >> 1) & 0x20) | ((b1 << 1) & 0x40);
 	default:
 		return b1;
 	}

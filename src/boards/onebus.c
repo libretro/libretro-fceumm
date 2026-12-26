@@ -33,7 +33,7 @@ static uint8_t *CHRRAM;
 static uint32_t CHRRAMSIZE;
 
 /* General Purpose Registers */
-static uint8_t cpu410x[64], ppu201x[16], apu40xx[64], reg4242, dipswitch;
+static uint8_t cpu410x[64], ppu201x[16], apu40xx[64], reg4169, reg4242, dipswitch;
 static const uint8_t *cpuMangle, *ppuMangle, *mmc3Mangle;
 
 /* IRQ Registers */
@@ -69,6 +69,7 @@ static SFORMAT StateRegs[] =
 	{ &pcm_latch, 2 | FCEUSTATE_RLSB, "PCML" },
 	{ &pcm_clock, 2 | FCEUSTATE_RLSB, "PCMC" },
 	{ &reg4242, 1, "4242" },
+	{ &reg4169, 1, "4169" },
 	{ &dipswitch, 1, "DIPS" },
 	{ 0 }
 };
@@ -128,6 +129,7 @@ static void SyncEncryption (void) {
 	}
 	if (submapper == 12 && cpu410x[0x1C] &0x40) encryptOpcodes =12;
 	if (submapper == 14 && cpu410x[0x1C] &0x40) encryptOpcodes =14;
+	if ((submapper == 13 || submapper == 15) && ~reg4169 &0x01) encryptOpcodes =submapper;
 }
 
 static void Sync256(void) {
@@ -167,6 +169,11 @@ static DECLFW(UNLOneBusWriteCPU410X) {
 		cpu410x[A] = V;
 		Sync();
 	}
+}
+
+static DECLFW(UNLOneBusWriteCPU4169) {
+	reg4169 =V;
+	Sync();
 }
 
 static DECLFW(UNLOneBusWriteCPU4242) {
@@ -369,11 +376,14 @@ static void UNLOneBusPower(void) {
 	SetWriteHandler(0x6000, 0x7FFF, CartBW);
 	SetWriteHandler(0x2010, 0x201f, UNLOneBusWritePPU201X);
 	SetWriteHandler(0x4100, 0x413f, UNLOneBusWriteCPU410X);
+	SetWriteHandler(0x4169, 0x4169, UNLOneBusWriteCPU4169);
 	SetWriteHandler(0x4242, 0x4242, UNLOneBusWriteCPU4242);
 	SetWriteHandler(0x8000, 0xffff, UNLOneBusWriteMMC3);
 
 	FCEU_CheatAddRAM(8, 0x6000, WRAM);
 	setprg8r(0x10, 0x6000, 0);
+	reg4169 =0;
+	reg4242 =0;
 	dipswitch =0;
 	Sync();
 }
@@ -387,6 +397,7 @@ static void UNLOneBusReset(void) {
 	cpu410x[0x0F] = 0xFF;
 	if (submapper == 10 || submapper == 11) cpu410x[0x1C] = 0x02;
 	if (submapper == 12 || submapper == 14) cpu410x[0x1C] = 0x40;
+	reg4169 =0;
 	reg4242 =0;
 	dipswitch++;
 

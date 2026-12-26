@@ -438,6 +438,34 @@ static int write_program(const case_t *t)
    return pc <= sizeof(code);
 }
 
+static unsigned swapped;       /* bits of its opcodes that change places, */
+static unsigned swapped_by;    /* with those so many above */
+
+/* Swaps bits of the opcodes in a program, as some consoles do, up to where it
+ * turns that off. */
+static void scramble(unsigned char *p, unsigned size, unsigned bits, unsigned shift)
+{
+   unsigned i = 0;
+
+   while (i < size)
+   {
+      unsigned const o = p[i];
+      unsigned const low = o & 0x1F;
+      unsigned length = 2;
+
+      if (o == 0x20 || (low >= 0x0C && low != 0x10) || low == 0x19)
+         length = 3;
+      if ((low & 0x0F) == 0x08 || (o & 0x0F) == 0x0A || o == 0x40 || o == 0x60 || !o)
+         length = 1;
+      if (low >= 0x10 && low <= 0x17)
+         length = 2;
+      p[i] = (unsigned char)((o & ~(bits | bits << shift)) | (o >> shift & bits) | (o & bits) << shift);
+      if (length == 3 && o == 0x8D && p[i + 1] == 0x1C && p[i + 2] == 0x41)
+         return;
+      i += length;
+   }
+}
+
 static int write_rom(const case_t *t)
 {
    static const unsigned char boot[] = {
@@ -485,6 +513,12 @@ static int write_rom(const case_t *t)
       memcpy(p + 0x1F00, boot, sizeof(boot));
       memcpy(p + 0x1F80, irq, sizeof(irq));
       p[NUMBER] = (unsigned char)bank;
+      if (swapped)
+      {
+         scramble(p + PROGRAM, pc, swapped, swapped_by);
+         scramble(p + 0x1F00, sizeof(boot), swapped, swapped_by);
+         scramble(p + 0x1F80, sizeof(irq), swapped, swapped_by);
+      }
       p[0x1FFC] = 0x00;
       p[0x1FFE] = 0x80;
       p[0x1FFB] = p[0x1FFD] = p[0x1FFF] = 0xFF;
@@ -1005,6 +1039,35 @@ static void test_cycle_counters(void)
    own_code = NULL;
 }
 
+static void test_scrambled(void)
+{
+   static const struct { case_t t; unsigned bits, by; } own[] = {
+      { { "256: opcodes with bits 4 and 5 swapped", 256, 11, 16, 16, { { 0x4107, 4 } },
+         { 4, 0, 0x1E, 0x1F }, { X, X, X, X, X, X, X, X } }, 0x10, 1 },
+      { { "256: with 1 and 2, and 6 and 7", 256, 12, 16, 16, { { 0x4107, 4 } },
+         { 4, 0, 0x1E, 0x1F }, { X, X, X, X, X, X, X, X } }, 0x42, 1 },
+      { { "256: with 1 and 4", 256, 13, 16, 16, { { 0x4107, 4 } },
+         { 4, 0, 0x1E, 0x1F }, { X, X, X, X, X, X, X, X } }, 0x02, 3 },
+      { { "256: with 6 and 7", 256, 14, 16, 16, { { 0x4107, 4 } },
+         { 4, 0, 0x1E, 0x1F }, { X, X, X, X, X, X, X, X } }, 0x40, 1 },
+      { { "256: with 5 and 6", 256, 15, 16, 16, { { 0x4107, 4 } },
+         { 4, 0, 0x1E, 0x1F }, { X, X, X, X, X, X, X, X } }, 0x20, 1 },
+      { { "256: until a game turns that off", 256, 12, 16, 16, { { 0x4107, 4 }, { 0x411C, 0 }, { 0x4108, 5 } },
+         { 4, 5, 0x1E, 0x1F }, { X, X, X, X, X, X, X, X } }, 0x42, 1 } };
+   unsigned i;
+
+   for (i = 0; i < sizeof(own) / sizeof(own[0]); i++)
+   {
+      int ok;
+      swapped    = own[i].bits;
+      swapped_by = own[i].by;
+      ok         = play(&own[i].t) && as_expected(&own[i].t);
+      swapped    = 0;
+      c.unload_game();
+      check(ok, own[i].t.name);
+   }
+}
+
 static void test_irq(void)
 {
    int ok = play(&m91) && ram(IRQ_SEEN);
@@ -1059,6 +1122,7 @@ int main(int argc, char **argv)
    test_low();
    test_168();
    test_cycle_counters();
+   test_scrambled();
    test_irq();
 
    c.deinit();
