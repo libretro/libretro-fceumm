@@ -208,6 +208,10 @@ static const case_t cases[] = {
    { "168: banks of PRG and CHR RAM", 168, -1, 4, 0,
       { { 0x8000, 3 }, { 0x1000, 0x34 }, { 0x8000, 15 }, { 0x1000, 0x12 }, { 0xBFFF, 0x83 } },
       { 4, 5, 6, 7 }, { X, X, X, X, 0x34, X, X, X }, 0 },
+   { "322: 32 KiB of PRG", 322, 0, 64, 32, { { 0xA001, 0x80 }, { 0x6056, 0 } },
+      { 0x6C, 0x6D, 0x6E, 0x6F }, { X, X, X, X, X, X, X, X } },
+   { "345: one nametable alone", 345, 0, 32, 0, { { 0x6000, 0x30 } },
+      { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0x4444 },
    { "218: tiles are in the RAM of the nametables", 218, -1, 2, 0, { { 0x8000, 0 } },
       { 0, 1, 2, 3 }, { 2, 2, 4, 4, 2, 2, 4, 4 }, HORIZONTAL }
 };
@@ -449,7 +453,7 @@ static int write_rom(const case_t *t)
    if (t->submapper >= 0)
    {
       rom[7] |= 0x08;
-      rom[8]  = (unsigned char)(t->submapper << 4);
+      rom[8]  = (unsigned char)(t->submapper << 4 | t->mapper >> 8);
       rom[10] = 0x07;                           /* 8 KiB of PRG RAM */
    }
    for (bank = 0; bank < prg / PRG_BANK; bank++)

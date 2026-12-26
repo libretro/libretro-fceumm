@@ -40,7 +40,7 @@ static void BMCL6IN1PW(uint32_t A, uint8_t V) {
 
 static void BMCL6IN1MW(uint8_t V) {
 	if (EXPREGS[0] & 0x20)
-		setmirror(MI_0 + ((EXPREGS[0] & 0x10) >> 1));
+		setmirror(MI_0 + ((EXPREGS[0] & 0x10) >> 4));
 	else {
 		A000B = V;
 		setmirror((V & 1) ^ 1);

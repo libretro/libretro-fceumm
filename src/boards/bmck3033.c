@@ -55,7 +55,7 @@ static void BMCK3033PW(uint32_t A, uint8_t V) {
 		uint32_t base = (EXPREGS[1] << 3);
 		if (EXPREGS[0] & 0x03) {
 /*			FCEU_printf("NROM-256 base:%02x chip:%02x\n", EXPREGS[0] >> 1, EXPREGS[1]); */
-			setprg32(0x8000, base | EXPREGS[0] >> 1);
+			setprg32(0x8000, (base | EXPREGS[0]) >> 1);
 		} else {
 /*			FCEU_printf("NROM-128 base:%02x chip:%02x\n", EXPREGS[0], EXPREGS[1]); */
 			setprg16(0x8000, base | EXPREGS[0]);
