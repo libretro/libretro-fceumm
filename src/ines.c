@@ -207,6 +207,7 @@ static void SetInput(void) {
 		{0xb8b9aca3,	SI_UNSET,		SI_ZAPPER,		SIFC_NONE		},	/* Wild Gunman */
 		{0x5112dc21,	SI_UNSET,		SI_ZAPPER,		SIFC_NONE		},	/* Wild Gunman */
 		{0xaf4010ea,	SI_GAMEPAD,		SI_POWERPADB,	SIFC_UNSET		},	/* World Class Track Meet */
+		{0xd26efd78,	SI_GAMEPAD,		SI_ZAPPER,		SIFC_NONE		},	/* Super Mario Bros. + Duck Hunt */
 		{0xb3cc4d26,	SI_GAMEPAD,		SI_UNSET,		SIFC_SHADOW		},	/* 2-in-1 Uzi Lightgun (MGC-002) */
 
 		{0x00000000,	SI_UNSET,		SI_UNSET,		SIFC_UNSET		}
