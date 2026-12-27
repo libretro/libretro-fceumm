@@ -345,11 +345,26 @@ static DECLFW(Mapper5_write) {
 		}
 }
 
-static DECLFR(MMC5_ReadROMRAM) {
-	if (MMC5MemIn[(A - 0x6000) >> 13])
-		return Page[A >> 11][A];
+static uint8_t PCMControl;	/* $5010 */
+static uint8_t PCMTripped;	/* the last sample was 0, and $5010 wasn't read since */
+
+static void MMC5_PCMSample(uint8_t V);
+
+static void MMC5_PCMIRQ(void) {
+	if (PCMTripped && (PCMControl & 0x80))
+		X6502_IRQBegin(FCEU_IQEXT2);
 	else
-		return X.DB;
+		X6502_IRQEnd(FCEU_IQEXT2);
+}
+
+static DECLFR(MMC5_ReadROMRAM) {
+	uint8_t V = X.DB;
+	if (MMC5MemIn[(A - 0x6000) >> 13])
+		V = Page[A >> 11][A];
+	/* samples from what is read, rather than from writes to $5011 */
+	if ((PCMControl & 1) && (A & 0xC000) == 0x8000)
+		MMC5_PCMSample(V);
+	return V;
 }
 
 static DECLFW(MMC5_WriteROMRAM) {
@@ -371,6 +386,12 @@ static DECLFR(MMC5_ExRAMRd) {
 
 static DECLFR(MMC5_read) {
 	switch (A) {
+	case 0x5010: {
+		uint8_t x = (PCMTripped && (PCMControl & 0x80)) ? 0x80 : 0;
+		PCMTripped = 0;
+		MMC5_PCMIRQ();
+		return x;
+		}
 	case 0x5204: {
 		uint8_t x;
 		X6502_IRQEnd(FCEU_IQEXT);
@@ -467,7 +488,6 @@ typedef struct {
 	uint8_t enable;
 	uint8_t running;
 	uint8_t raw;
-	uint8_t rawcontrol;
 	int32_t dcount[2];
 	int32_t BC[3];
 	int32_t vcount[2];
@@ -483,7 +503,8 @@ static SFORMAT MMC5_SoundRegs[] = {
 	{ &MMC5Sound.enable, 1, "SDEN" },
 	{ &MMC5Sound.running, 1, "SDRU" },
 	{ &MMC5Sound.raw, 1, "SDRW" },
-	{ &MMC5Sound.rawcontrol, 1, "SDRC" },
+	{ &PCMControl, 1, "SDRC" },
+	{ &PCMTripped, 1, "SDTR" },
 
 	/* zero 17-apr-2013 - added */
 	{ &MMC5Sound.dcount[0], 4 | FCEUSTATE_RLSB, "DCT0" },
@@ -522,7 +543,7 @@ static void Do5PCM(void) {
 	if (end <= start) return;
 	MMC5Sound.BC[2] = end;
 
-	if (!(MMC5Sound.rawcontrol & 0x40) && MMC5Sound.raw) {
+	if (!(PCMControl & 0x40) && MMC5Sound.raw) {
 		int32_t amp = GetExpOutput(SND_MMC5, MMC5Sound.raw << 1);
 		for (V = start; V < end; V++)
 			Wave[V >> 4] += amp;
@@ -531,7 +552,7 @@ static void Do5PCM(void) {
 
 static void Do5PCMHQ(void) {
 	uint32_t V;
-	if (!(MMC5Sound.rawcontrol & 0x40) && MMC5Sound.raw) {
+	if (!(PCMControl & 0x40) && MMC5Sound.raw) {
 		int32_t amp = GetExpOutput(SND_MMC5, MMC5Sound.raw << 5);
 		for (V = MMC5Sound.BC[2]; V < SOUNDTS; V++)
 			WaveHi[V] += amp;
@@ -540,6 +561,16 @@ static void Do5PCMHQ(void) {
 }
 
 
+/* 0 is for an interrupt, and leaves the level as it is. */
+static void MMC5_PCMSample(uint8_t V) {
+	PCMTripped = !V;
+	if (V) {
+		if (psfun) psfun();
+		MMC5Sound.raw = V;
+	}
+	MMC5_PCMIRQ();
+}
+
 static DECLFW(Mapper5_SW) {
 	A &= 0x1F;
 
@@ -547,8 +578,15 @@ static DECLFW(Mapper5_SW) {
 	GameExpSound.HiFill = MMC5RunSoundHQ;
 
 	switch (A) {
-	case 0x10: if (psfun) psfun(); MMC5Sound.rawcontrol = V; break;
-	case 0x11: if (psfun) psfun(); MMC5Sound.raw = V; break;
+	case 0x10:
+		if (psfun) psfun();
+		PCMControl = V;
+		MMC5_PCMIRQ();
+		break;
+	case 0x11:
+		if (!(PCMControl & 1))
+			MMC5_PCMSample(V);
+		break;
 
 	case 0x0:
 	case 0x4:
@@ -686,6 +724,7 @@ static void Mapper5_ESI(void) {
 
 void NSFMMC5_Init(void) {
 	memset(&MMC5Sound, 0, sizeof(MMC5Sound));
+	PCMControl = PCMTripped = 0;
 	mul[0] = mul[1] = 0;
 	/* Also run by a reset. */
 	if (!ExRAM)
@@ -743,6 +782,7 @@ static void GenMMC5Reset(void) {
 	mul[0] = mul[1] = 0;
 	MMC50x5130 = 0;
 	memset(&MMC5Sound, 0, sizeof(MMC5Sound));
+	PCMControl = PCMTripped = 0;
 
 	NTAMirroring = NTFill = ATFill = 0xFF;
 
