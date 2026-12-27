@@ -55,6 +55,7 @@ static SFORMAT MMC3_StateRegs[] =
 };
 
 static int isRevB = 1;
+static int isMMC6;	/* or NEC's: as the older revision, but $C001 always has it interrupt */
 
 void (*pwrap)(uint32_t A, uint8_t V);
 void (*cwrap)(uint32_t A, uint8_t V);
@@ -198,8 +199,8 @@ DECLFW(MMC3_IRQWrite) {
 }
 
 static void ClockMMC3Counter(void) {
-	int count = IRQCount;
-	if (!count || IRQReload) {
+	int count = IRQCount | (IRQReload & isMMC6);
+	if (!IRQCount || IRQReload) {
 		IRQCount = IRQLatch;
 		IRQReload = 0;
 	} else
@@ -302,6 +303,7 @@ void GenMMC3Close(void) {
 
 void GenMMC3_Init(CartInfo *info, int prg, int chr, int wram, int battery) {
 	isRevB = 1;
+	isMMC6 = 0;
 	mmc3opts = 0;
 	pwrap = GENPWRAP;
 	cwrap = GENCWRAP;
@@ -370,6 +372,10 @@ void Mapper4_Init(CartInfo *info) {
 	GenMMC3_Init(info, 512, 256, ws, info->battery);
 	if (info->CRC32 == 0x97b6cb19)
 		isRevB = 0;
+	if (info->iNES2 && (info->submapper == 1 || info->submapper == 4)) {
+		isRevB = 0;
+		isMMC6 = 1;
+	}
 	info->Power = M4Power;
 	hackm4 = info->mirror;
 }
@@ -1638,4 +1644,6 @@ void TQROM_Init(CartInfo *info) {
 
 void HKROM_Init(CartInfo *info) {
 	GenMMC3_Init(info, 512, 512, 1, info->battery);
+	isRevB = 0;
+	isMMC6 = 1;
 }

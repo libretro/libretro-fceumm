@@ -1797,6 +1797,30 @@ static void sample_irq_code(void)
    op_abs(0x4C, CODE + pc);
 }
 
+/* The counter of the MMC3 goes to 0 when it's set to, when it was already, and when
+ * it's set to again: what interrupted goes to $50-$52 */
+static void mmc3_revision_code(void)
+{
+   unsigned i;
+   store(0x4017, 0x40);
+   op(0x58, 0xEA);
+   store(0xC000, 0x00);
+   for (i = 0; i < 3; i++)
+   {
+      op(0xA9, 0x00);
+      op(0x85, IRQ_SEEN);
+      if (i != 1)
+         store(0xC001, 0x00);
+      store(0xE001, 0x00);
+      ppu_addr(0x0000);
+      ppu_addr(0x1000);
+      wait_cycles(30);
+      op(0xA5, IRQ_SEEN);
+      op(0x85, 0x50 + i);
+   }
+   op_abs(0x4C, CODE + pc);
+}
+
 /* Where the MMC3 interrupts for the second line, by fetches of sprites and then of
  * tiles: the lower byte of where that came goes to $50 and $51 */
 static void mmc3_line_code(void)
@@ -1841,6 +1865,8 @@ static void mmc3_line_code(void)
 
 static void test_timing(void)
 {
+#define REVISION(name, sub) \
+   { name, 4, sub, 2, 1, { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 }
 #define TIMING(name, mapper) \
    { name, mapper, -1, 2, 1, { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 }
    static const case_t flag = TIMING("0: the frame counter sets its flag for three cycles", 0);
@@ -1850,6 +1876,12 @@ static void test_timing(void)
    static const case_t bus  = TIMING("0: the bus of the PPU fades", 0);
    static const case_t brk  = TIMING("0: an NMI during BRK", 0);
    static const case_t page = TIMING("0: an IRQ during a branch to another page", 0);
+   static const case_t revision[] = {
+      REVISION("4: every reload with 0 interrupts", -1),
+      REVISION("4: ... of Sharp's", 0),
+      REVISION("4: only one asked for does on the MMC6", 1),
+      REVISION("4: ... and on NEC's", 4)
+   };
    static const case_t rows = TIMING("4: where in a line it interrupts", 4);
    static const case_t taken = TIMING("0: the IRQ of a sample is taken back", 0);
 #undef TIMING
@@ -1933,6 +1965,14 @@ static void test_timing(void)
    ok       = play(&taken) && (ram(0x50) & 0x80) && !ram(IRQ_SEEN);
    c.unload_game();
    check(ok, taken.name);
+
+   own_code = mmc3_revision_code;
+   for (i = 0; i < 4; i++)
+   {
+      ok = play(&revision[i]) && ram(0x50) && !ram(0x51) == (i > 1) && ram(0x52);
+      c.unload_game();
+      check(ok, revision[i].name);
+   }
 
    own_code = mmc3_line_code;
    /* that of the tiles is 277 dots before the other: they come on two lines more */
