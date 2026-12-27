@@ -38,6 +38,7 @@ CHECKS = [
     ('$5000 with the registers on', 0x50),
     ('$5FFF with the registers on', 0x5f),
     ('$5000 as WRAM again', 0x11),
+    ('$5FEF after a write with the registers on', 0x44),
     ('completion marker', 0xa5),
 ]
 
@@ -58,6 +59,7 @@ def make_rom():
     write(0xa001, WRAM_BANK1)
     write(0x5000, 0x11)
     write(0x5fff, 0x22)
+    write(0x5fef, 0x44)
     write(0x7000, 0x33)
     read(0x5000)
     read(0x5fff)
@@ -68,8 +70,10 @@ def make_rom():
     write(0xa001, REGISTERS)
     read(0x5000)
     read(0x5fff)
+    write(0x5fef, 0x55)  # bit 4 clear: neither a register nor WRAM
     write(0xa001, WRAM_BANK1)
     read(0x5000)
+    read(0x5fef)
     write(0x0600 + results, 0xa5)
     loop = 0xe000 + len(code)
     code.extend([0x4c, loop & 255, loop >> 8])

@@ -302,11 +302,14 @@ static DECLFW(Write5000)
       after_power = 0;
       dipsw_enable = A >= 0x5020;   /* The DIP switch change on soft-reset is enabled if the first write after power-on is not to $501x */
    }
-   if (FK23_ENABLED && (A & (0x10 << dipswitch)))
+   if (FK23_ENABLED)
    {
-      fk23_regs[A & (subType == 3? 7: 3)] = V;
-      SyncPRG();
-      SyncCHR();
+      if (A & (0x10 << dipswitch))
+      {
+         fk23_regs[A & (subType == 3? 7: 3)] = V;
+         SyncPRG();
+         SyncCHR();
+      }
    }
    else
       /* FK23C Registers disabled, $5000-$5FFF maps to the second 4 KiB of the 8 KiB WRAM bank 2 */
