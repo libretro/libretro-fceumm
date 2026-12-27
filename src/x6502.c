@@ -288,6 +288,16 @@ static NOINLINE uint8_t ReadHandler(uint32_t A, uint32_t now, uint8_t db, uint32
 	return ret;
 }
 
+/* An opcode from where there's no memory. The CPU reads the byte after it as well,
+ * if it needs one or not, which the PPU's registers notice. */
+static NOINLINE uint8_t FetchHandler(uint32_t A, uint32_t now, uint8_t db) {
+	uint8_t const opcode = ReadHandler(A, now, db, now);
+
+	if ((A & 0xE000) == 0x2000 && ((opcode & 0x0D) == 0x08 || (opcode & 0x9F) == 0x00) && opcode != 0x20)
+		ReadHandler(A + 1, timestamp, opcode, timestamp);
+	return opcode;
+}
+
 static NOINLINE uint8_t WriteHandler(uint32_t A, uint8_t V, uint32_t now, uint8_t db, uint32_t start) {
 	int p = A >> 11;
 
@@ -886,7 +896,8 @@ void X6502_RunSteps(int32_t cycles, int32_t (*step)(void), int32_t (*ahead)(void
 		}
 
 		_PC &= 0xFFFF;
-		b1 = RdMemAt(now, _PC);
+		b1 = _DB = rpage[_PC >> 11] ? rpage[_PC >> 11][_PC] :
+			(slow = FetchHandler(_PC, now, _DB), now = timestamp, loop_pc = NO_LOOP, slow);
  fetched:
 		_DB = b1;
 		ADDCYC(CycTable[b1]);
