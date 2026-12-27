@@ -1123,6 +1123,76 @@ static void test_late_consoles(void)
    own_code = NULL;
 }
 
+static int is_other;       /* another game on that board */
+
+/* Has two bytes in CHR RAM, and then reads them, and changes one of them */
+static void chr_ram_code(void)
+{
+   unsigned loop;
+   ppu_addr(0x0010);
+   store(0x2007, 0x11);
+   ppu_addr(0x0410);
+   store(0x2007, is_other ? 0x33 : 0x22);
+   if (mode == 15 && !is_other)
+      store(0x8003, 0x00);                      /* it is protected from here */
+   store(0x0042, 0x00);
+   loop = CODE + pc;
+   ppu_addr(0x0410);
+   op_abs(0xAD, 0x2007);
+   op_abs(0xAD, 0x2007);
+   op(0x85, 0x41);
+   if (mode == 15)
+   {
+      ppu_addr(0x0410);
+      op_abs(0xEE, 0x0042);
+      op_abs(0xAD, 0x0042);
+      op_abs(0x8D, 0x2007);
+   }
+   op_abs(0x4C, loop);
+}
+
+/* A state goes on after another game */
+static void test_states_of_chr(void)
+{
+#define CHR_CASE(name, mapper, chr, writes) \
+   { name, mapper, mapper > 255 ? 0 : -1, 8, chr, writes, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 }
+#define NONE { { 0x0043, 0 } }
+#define SELECT { { 0x4100, 0x40 } }
+   static const case_t t[] = {
+      CHR_CASE("15: a state has CHR RAM protected", 15, 0, NONE),
+      CHR_CASE("157: a state has one bank of CHR", 157, 0, NONE),
+      CHR_CASE("262: a state has CHR RAM", 262, 32, SELECT) };
+#undef CHR_CASE
+#undef NONE
+#undef SELECT
+   unsigned i, k;
+
+   own_code = chr_ram_code;
+   for (i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+   {
+      void *state;
+      size_t size;
+      int ok;
+      mode  = t[i].mapper;
+      ok    = play(&t[i]) && ram(0x41) == 0x22;
+      size  = c.serialize_size();
+      state = malloc(size);
+      ok    = ok && state && c.serialize(state, size);
+      c.unload_game();
+      is_other = 1;
+      ok       = play(&t[i]) && ok && c.unserialize(state, size);
+      is_other = 0;
+      for (k = 0; k < 5; k++)
+         c.run();
+      ok = ok && ram(0x41) == 0x22;
+      c.unload_game();
+      free(state);
+      check(ok, t[i].name);
+   }
+   mode     = 0;
+   own_code = NULL;
+}
+
 static void test_irq(void)
 {
    int ok = play(&m91) && ram(IRQ_SEEN);
@@ -1251,6 +1321,7 @@ int main(int argc, char **argv)
    test_cycle_counters();
    test_scrambled();
    test_late_consoles();
+   test_states_of_chr();
    test_flash();
    test_irq();
 

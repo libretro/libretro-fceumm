@@ -75,6 +75,7 @@ void UNLSHeroes_Init(CartInfo *info) {
 	info->Close = MSHClose;
 	CHRRAM = (uint8_t*)FCEU_gmalloc(8192);
 	SetupCartCHRMapping(0x10, CHRRAM, 8192, 1);
+	AddExState(CHRRAM, 8192, 0, "CHRR");
 	AddExState(EXPREGS, 4, 0, "EXPR");
 	AddExState(&tekker, 1, 0, "DIPSW");
 }

@@ -431,6 +431,7 @@ static DECLFR(BarcodeRead) {
 
 static void BarcodeRestore(int version) {
 	StateRestore(version);
+	BarcodeSync();		/* that has banks of CHR, but here there are none */
 	BarcodeReadPos &= 0xFF;
 	BarcodeOut &= 0x8;
 	if (BarcodeCycleCount < 0 || BarcodeCycleCount >= 1000)
