@@ -1885,6 +1885,89 @@ static void ppu_opcode_code(void)
    op_abs(0x4C, CODE + pc);
 }
 
+/* Sprite 0 has a pixel at its top left, over an empty tile with opaque ones below: $50
+ * counts hits and $51 frames */
+static void no_hit_code(void)
+{
+   static const unsigned char tiles[] = { 0x80, 0xFF };
+   unsigned loop, i, n;
+   store(0x2000, 0x00);
+   store(0x2001, 0x00);
+   ppu_addr(0x0000);
+   for (i = 0; i < 3; i++)                      /* empty, one pixel, opaque */
+      for (n = 0; n < 2; n++)
+      {
+         store(0x2007, i ? tiles[i - 1] : 0x00);
+         op(0xA2, 0x07);
+         op(0xA9, i == 2 ? 0xFF : 0x00);
+         op_abs(0x8D, 0x2007);
+         code[pc++] = 0xCA;
+         op(0xD0, 0xFA);
+      }
+   ppu_addr(0x2000);
+   for (i = 0; i < 4; i++)
+   {
+      op(0xA9, i < 2 ? 0x00 : 0x02);
+      op(0xA2, i == 2 ? 0x20 : 0x00);
+      if (i < 2)
+         op(0xA2, i ? 0x20 : 0x00);
+      op_abs(0x8D, 0x2007);
+      op_abs(0x8D, 0x2007);
+      code[pc++] = 0xCA;
+      op(0xD0, 0xF7);
+   }
+   store(0x0200, 0x7F);
+   store(0x0201, 0x01);
+   store(0x0202, 0x00);
+   store(0x0203, 0x80);
+   store(0x0050, 0x00);
+   store(0x0051, 0x00);
+   loop = CODE + pc;
+   op_abs(0x2C, 0x2002);
+   op(0x10, 0xFB);
+   store(0x2003, 0x00);
+   store(0x4014, 0x02);
+   store(0x2005, 0x00);
+   store(0x2005, 0x00);
+   store(0x2001, 0x1E);
+   wait_cycles(2500);
+   op(0xE6, 0x51);
+   op_abs(0x2C, 0x2002);
+   op(0x70, 0x05);
+   op(0x10, 0xF9);
+   op_abs(0x4C, loop);
+   op(0xE6, 0x50);
+   op_abs(0x4C, loop);
+}
+
+/* Two colors, $2001 and an address, with nothing on the screen */
+static unsigned blank_colors[4];
+
+static void blank_color_code(void)
+{
+   store(0x2000, 0x00);
+   store(0x2001, 0x00);
+   ppu_addr(0x3F00);
+   store(0x2007, blank_colors[0]);
+   store(0x2007, blank_colors[1]);
+   store(0x2001, blank_colors[2]);
+   ppu_addr(blank_colors[3]);
+   op_abs(0x4C, CODE + pc);
+}
+
+/* The lines are counted if there are only sprites as well */
+static void sprites_only_code(void)
+{
+   store(0x4017, 0x40);
+   store(0xC000, 0x01);
+   store(0xC001, 0x00);
+   store(0xE001, 0x00);
+   op(0x58, 0xEA);
+   store(0x2000, 0x08);
+   store(0x2001, 0x10);
+   op_abs(0x4C, CODE + pc);
+}
+
 static void test_timing(void)
 {
 #define REVISION(name, sub) \
@@ -1907,6 +1990,17 @@ static void test_timing(void)
    static const case_t rows = TIMING("4: where in a line it interrupts", 4);
    static const case_t taken = TIMING("0: the IRQ of a sample is taken back", 0);
    static const case_t ppu  = TIMING("0: an opcode from the registers of the PPU", 0);
+   static const case_t blank_color = { "0: a color that an address selects, and gray ones", 0, -1, 2, 1,
+      { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+   static const case_t only  = { "4: lines are counted with only sprites", 4, -1, 2, 1,
+      { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+   static const unsigned colors[5][4] = {
+      { 0x0F, 0x11, 0x00, 0x0000 }, { 0x0F, 0x11, 0x00, 0x3F01 }, { 0x11, 0x0F, 0x00, 0x0000 },
+      { 0x11, 0x0F, 0x01, 0x0000 }, { 0x10, 0x0F, 0x00, 0x0000 }
+   };
+   unsigned long got[5];
+   static const case_t miss  = { "0: sprite 0 misses what is below it", 0, -1, 2, 0,
+      { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
 #undef TIMING
    unsigned i, first = 0, second = 0, hit = 0, early = 0, later = 0;
    int ok;
@@ -1993,6 +2087,28 @@ static void test_timing(void)
    ok       = play(&ppu) && ram(0x50) == 0x55 && ram(0x51) == 0x5A;
    c.unload_game();
    check(ok, ppu.name);
+
+   own_code = no_hit_code;
+   ok       = play(&miss) && ram(0x51) > 1 && !ram(0x50);
+   c.unload_game();
+   check(ok, miss.name);
+
+   own_code = blank_color_code;
+   ok       = 1;
+   for (i = 0; i < 5; i++)
+   {
+      memcpy(blank_colors, colors[i], sizeof(blank_colors));
+      ok     = play(&blank_color) && ok;
+      got[i] = pixels[0];
+      c.unload_game();
+   }
+   ok = ok && got[0] != got[1] && got[1] == got[2] && got[2] != got[3] && got[3] == got[4];
+   check(ok, blank_color.name);
+
+   own_code = sprites_only_code;
+   ok       = play(&only) && ram(IRQ_SEEN);
+   c.unload_game();
+   check(ok, only.name);
 
    own_code = mmc3_revision_code;
    for (i = 0; i < 4; i++)

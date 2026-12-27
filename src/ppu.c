@@ -385,8 +385,13 @@ static DECLFW(B2006) {
 }
 
 static DECLFW(B2007) {
-	uint32_t old = RefreshAddr;
-	uint32_t tmp = RefreshAddr & 0x3FFF;
+	uint32_t old, tmp;
+
+	/* what is drawn already has the colors from before */
+	if ((RefreshAddr & 0x3F00) == 0x3F00)
+		FCEUPPU_LineUpdate();
+	old = RefreshAddr;
+	tmp = RefreshAddr & 0x3FFF;
 	SET_BUS(V);
 	if (tmp < 0x2000) {
 		if (PPUCHRRAM & (1 << (tmp >> 10)))
@@ -744,9 +749,15 @@ static void FASTAPASS(1) RefreshLine(int lastpixel) {
 		vofs = ((PPU[0] & 0x10) << 8) | ((RefreshAddr >> 12) & 7);
 
 	if (!ScreenON && !SpriteON) {
-		uint32_t tem;
-		tem = Pal[0] | (Pal[0] << 8) | (Pal[0] << 16) | ((uint32_t)Pal[0] << 24);
-		tem |= 0x40404040;
+		/* An address in the palette selects the color that is shown. */
+		uint32_t tem = Pal[0];
+		if ((RefreshAddr & 0x3F00) == 0x3F00) {
+			if (RefreshAddr & 3)
+				tem = PALRAM[RefreshAddr & 0x1F];
+			else if (RefreshAddr & 0xC)
+				tem = UPALRAM[((RefreshAddr & 0xC) >> 2) - 1];
+		}
+		tem = tem * 0x01010101u | 0x40404040;
 		FCEU_dwmemset(Pline, tem, numtiles * 8);
 		P += numtiles * 8;
 		Pline = P;
@@ -1036,13 +1047,13 @@ static int32_t PictureDone(void) {
 	if (SpriteON)
 		CopySprites(target);
 
-	/* One pass over the line: greyscale (while rendering), then the
+	/* One pass over the line: greyscale, then the
 	 * palette bank bits the line's emphasis selects. */
 	{
 		uint32_t and_mask = 0xFFFFFFFFu;
 		uint32_t or_mask;
 
-		if ((ScreenON || SpriteON) && (PPU[1] & 0x01))
+		if (GRAYSCALE)
 			and_mask = 0x30303030u;
 		if ((PPU[1] >> 5) == 0x7) {
 			and_mask &= 0x3f3f3f3fu;
