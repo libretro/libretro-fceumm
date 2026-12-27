@@ -438,6 +438,7 @@ static int write_program(const case_t *t)
    return pc <= sizeof(code);
 }
 
+static unsigned console;       /* if not 0, for this kind of console on a chip */
 static unsigned swapped;       /* bits of its opcodes that change places, */
 static unsigned swapped_by;    /* with those so many above */
 
@@ -504,6 +505,11 @@ static int write_rom(const case_t *t)
    {
       rom[7] |= 0x08;
       rom[8]  = (unsigned char)(t->submapper << 4 | t->mapper >> 8);
+      if (console)
+      {
+         rom[7] |= 0x03;
+         rom[13] = (unsigned char)console;
+      }
       rom[10] = (battery > 1) ? battery << 4 : 7; /* 8 KiB of PRG RAM, or what is saved */
    }
    for (bank = 0; bank < prg / PRG_BANK; bank++)
@@ -1068,6 +1074,55 @@ static void test_scrambled(void)
    }
 }
 
+static void late_console_code(void)
+{
+   unsigned loop;
+   store(0x0910, 0x5A);
+   store(0x0110, 0x11);
+   store(0x2046, 0x21);                         /* $2006 if there are mirrors */
+   ppu_addr(0x2105);
+   store(0x2007, 0x77);
+   ppu_addr(0x2105);
+   op_abs(0xAD, 0x2007);
+   op_abs(0xAD, 0x2007);
+   op(0x85, 0x43);
+   store(0x414C, 0x1F);
+   op_abs(0xAD, 0x414C);
+   op(0x85, 0x44);
+   loop = CODE + pc;
+   op_abs(0xAD, 0x0910);
+   op(0x85, 0x41);
+   op_abs(0xAD, 0x1910);
+   op(0x85, 0x42);
+   op_abs(0x4C, loop);
+}
+
+static void test_late_consoles(void)
+{
+#define CONSOLE(name) { name, 256, 0, 16, 16, { { 0x4107, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 }
+   static const case_t vt369 = CONSOLE("256: a VT369 has no mirrors of the PPU, and more RAM");
+   static const case_t vt09  = CONSOLE("256: a VT09 has more RAM");
+   static const case_t vt03  = CONSOLE("256: a VT03 has not");
+#undef CONSOLE
+   int ok;
+
+   own_code = late_console_code;
+   console  = 10;
+   ok       = play(&vt369) && ram(0x41) == 0x5A && ram(0x43) == 0x77 && ram(0x44) == 0x1F;
+   c.unload_game();
+   check(ok, vt369.name);
+   console  = 8;
+   ok       = play(&vt09) && ram(0x41) == 0x5A && ram(0x42) == 0x5A;
+   c.unload_game();
+   check(ok, vt09.name);
+   console  = 7;
+   ok       = play(&vt03) && ram(0x41) == 0x11 && ram(0x42) == 0x11;
+   c.unload_game();
+   check(ok, vt03.name);
+   console  = 0;
+   own_code = NULL;
+}
+
 static void test_irq(void)
 {
    int ok = play(&m91) && ram(IRQ_SEEN);
@@ -1195,6 +1250,7 @@ int main(int argc, char **argv)
    test_168();
    test_cycle_counters();
    test_scrambled();
+   test_late_consoles();
    test_flash();
    test_irq();
 

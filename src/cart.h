@@ -32,6 +32,7 @@ typedef struct {
 	int miscROMNumber;
 	uint64_t totalFileSize;
 	int region;			/* video system timing (ntsc, pal, dendy */
+	int consoleType;		/* NES 2.0 extended console type, 0 if there is none */
 
 	uint8_t MD5[16];
 	uint32_t PRGCRC32;

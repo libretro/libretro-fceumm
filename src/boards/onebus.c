@@ -76,6 +76,22 @@ static SFORMAT StateRegs[] =
 
 static uint8_t *WRAM;
 
+/* What consoles later than the VT03 have more. The rest of a VT369, which are other kinds
+ * of pictures, a CPU for sound and a faster clock, isn't done; many of its games don't use
+ * them. */
+#define CONSOLE_VT09  8
+#define CONSOLE_VT369 10
+static int consoleType;
+static uint8_t lateRAM[0x800];
+static uint8_t cpu41xx[0x100];
+
+static SFORMAT StateRegs_Late[] =
+{
+	{ lateRAM, 0x800, "LRAM" },
+	{ cpu41xx, 0x100, "REGL" },
+	{ 0 }
+};
+
 static void PSync(int AND, int OR) {
 	uint8_t bankmode = cpu410x[0xb] & 7;
 	uint8_t mask = (bankmode == 0x7) ? (0xff) : (0x3f >> bankmode);
@@ -349,6 +365,59 @@ static void UNLOneBusCpuHook(int a) {
 	}
 }
 
+static DECLFR(readLateRAM) {
+	return lateRAM[A &0x7FF];
+}
+
+static DECLFW(writeLateRAM) {
+	lateRAM[A &0x7FF] = V;
+}
+
+/* On a VT369 the registers of the PPU have no mirrors: games write to $2040 */
+static DECLFR(readNothing) {
+	return 0;
+}
+
+static DECLFW(writeNothing) {
+}
+
+static DECLFR(readVT369Reg) {
+	A &= 0xFF;
+	switch (A) {
+	case 0x4A: case 0x4B: return cpu41xx[A] | (uint8_t)~cpu41xx[0x48]; /* ports: bits that aren't outputs are 1 */
+	case 0x52: case 0x53: return cpu41xx[A] | (uint8_t)~cpu41xx[0x50];
+	case 0x5C: return 0xF0;
+	case 0x99: return 0x02;
+	case 0xB7: return 0x04;
+	}
+	return ((A >= 0x44 && A < 0x5C) || A >= 0xE0)? cpu41xx[A]: X.DB;
+}
+
+static DECLFW(writeVT369Reg) {
+	cpu41xx[A &0xFF] = V;
+}
+
+static void LateConsolePower(void) {
+	memset(lateRAM, 0x00, sizeof(lateRAM));
+	memset(cpu41xx, 0x00, sizeof(cpu41xx));
+	SetReadHandler(0x0800, 0x0FFF, readLateRAM);
+	SetWriteHandler(0x0800, 0x0FFF, writeLateRAM);
+	if (consoleType == CONSOLE_VT369) {
+		SetReadHandler(0x1000, 0x1FFF, readNothing);	/* a ROM in the chip */
+		SetWriteHandler(0x1000, 0x1FFF, writeNothing);
+		SetReadHandler(0x2008, 0x200F, readNothing);
+		SetWriteHandler(0x2008, 0x200F, writeNothing);
+		SetReadHandler(0x2020, 0x3FFF, readNothing);
+		SetWriteHandler(0x2020, 0x3FFF, writeNothing);
+		SetReadHandler(0x4140, 0x41FF, readVT369Reg);
+		SetWriteHandler(0x4140, 0x4168, writeVT369Reg);
+		SetWriteHandler(0x416A, 0x41FF, writeVT369Reg);
+	} else {
+		SetReadHandler(0x1800, 0x1FFF, readLateRAM);
+		SetWriteHandler(0x1800, 0x1FFF, writeLateRAM);
+	}
+}
+
 static void UNLOneBusPower(void) {
 	uint32_t i;
 	IRQReload = IRQCount = IRQa = 0;
@@ -385,6 +454,8 @@ static void UNLOneBusPower(void) {
 	reg4169 =0;
 	reg4242 =0;
 	dipswitch =0;
+	if (consoleType >= CONSOLE_VT09)
+		LateConsolePower();
 	Sync();
 }
 
@@ -427,6 +498,7 @@ void UNLOneBus_Init(CartInfo *info) {
 	info->Reset = UNLOneBusReset;
 	info->Close = UNLOneBus_Close;
 	Sync = Sync256;
+	consoleType = (info->consoleType <= CONSOLE_VT369)? info->consoleType: 0;
 
 	if (info->iNES2)
 		submapper =info->submapper;
@@ -453,6 +525,8 @@ void UNLOneBus_Init(CartInfo *info) {
 	WRAM = (uint8_t*)FCEU_gmalloc(8192);
 	SetupCartPRGMapping(0x10, WRAM, 8192, 1);
 	AddExState(WRAM, 8192, 0, "WRAM");
+	if (consoleType >= CONSOLE_VT09)
+		AddExState(&StateRegs_Late, ~0, 0, 0);
 }
 
 static void Sync270(void) {

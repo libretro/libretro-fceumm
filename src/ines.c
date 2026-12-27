@@ -1136,6 +1136,8 @@ static void iNES_read_header_info(void) {
       VROM_size          |= ((head.upper_PRG_CHR_size >> 4) & 0xF) << 8;	
       iNESCart.submapper = (head.ROM_type3 >> 4) & 0x0F;
       iNESCart.region    = head.Region & 3;
+      if ((head.ROM_type2 & 3) == 3)
+         iNESCart.consoleType = head.VS_hardware & 0x0F;
       if (head.PRGRAM_size & 0x0F) iNESCart.PRGRamSize     = 64 << ((head.PRGRAM_size >> 0) & 0x0F);
       if (head.PRGRAM_size & 0xF0) iNESCart.PRGRamSaveSize = 64 << ((head.PRGRAM_size >> 4) & 0x0F);
       if (head.CHRRAM_size & 0x0F) iNESCart.CHRRamSize     = 64 << ((head.CHRRAM_size >> 0) & 0x0F);
