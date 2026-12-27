@@ -174,6 +174,12 @@ uint8_t FASTAPASS(1) X6502_DMR(uint32_t A) {
 	return(X.DB = ARead[A](A));
 }
 
+void X6502_Wait(int32_t cycles) {
+	timestamp += cycles;
+	if (overclocked)
+		x6502_sound_lag += cycles;
+}
+
 void FASTAPASS(2) X6502_DMW(uint32_t A, uint8_t V) {
 	timestamp++;
 	if (overclocked)
@@ -509,7 +515,7 @@ static INLINE uint32_t READ_LE16(const uint8_t *p) {
 	target += i;									\
 	if ((target ^ tmp) & 0x100) {					\
 		target &= 0xFFFF;							\
-		RdMem(target ^ 0x100);						\
+		RdMem((target - 0x100) & 0xFFFF);			\
 		ADDCYC(1);									\
 	}												\
 }
@@ -560,7 +566,7 @@ static INLINE uint32_t READ_LE16(const uint8_t *p) {
 	target += _Y;									\
 	if ((target ^ rt) & 0x100) {					\
 		target &= 0xFFFF;							\
-		RdMem(target ^ 0x100);						\
+		RdMem((target - 0x100) & 0xFFFF);			\
 		ADDCYC(1);									\
 	}												\
 }
@@ -613,6 +619,19 @@ redundant) on the variable "x".
 #define ST_ABI(reg, r)  { uint32_t A; GetABIWR(A, reg); WrMem(A, r); break; }
 #define ST_ABX(r)       ST_ABI(_X, r)
 #define ST_ABY(r)       ST_ABI(_Y, r)
+/* Only the bits are stored that one more than the high byte of the address before
+ * the index has. If the index carries into that byte, it becomes what is stored. */
+#define ST_HIGH(reg, r) {							\
+	uint32_t A, base;								\
+	uint8_t x;										\
+	GetABIWR(A, reg);								\
+	base = (A - (reg)) & 0xFFFF;					\
+	x = (r) & ((base >> 8) + 1);					\
+	if ((A ^ base) & 0x100)							\
+		A = (uint32_t)x << 8 | (A & 0xFF);			\
+	WrMem(A, x);									\
+	break;											\
+}
 #define ST_IX(r)        { uint32_t A; GetIX(A); WrMem(A, r); break; }
 #define ST_IY(r)        { uint32_t A; GetIYWR(A); WrMem(A, r); break; }
 
@@ -663,12 +682,16 @@ void X6502_Init(void) {
 
 void X6502_Power(void) {
 	X.count = X.tcount = _IRQlow = X.PC = X.A = X.X = X.Y = X.P = X.mooPI = X.DB = _jammed = 0;
-	X.S = 0xFD;
+	X.S = 0;	/* the reset takes 3 off */
 	timestamp = 0;
 	x6502_sound_lag = 0;
 	x6502_count_base = 0;
 	run_op_ts = 0;
 	X6502_Reset();
+}
+
+int32_t X6502_OpCycles(void) {
+	return (int32_t)(timestamp - run_op_ts);
 }
 
 void X6502_Rebase(void) {
@@ -787,7 +810,8 @@ void X6502_RunSteps(int32_t cycles, int32_t (*step)(void), int32_t (*ahead)(void
 					_PC = RdMemAt(0, 0xFFFC);
 					_PC |= RdMemAt(0, 0xFFFD) << 8;
 					_jammed = 0;
-					SET_P(I_FLAG);
+					_S -= 3;	/* as an interrupt, without writes */
+					SET_P(FULL_P() | I_FLAG);
 					_IRQlow &= ~FCEU_IQRESET;
 				} else if (_IRQlow & FCEU_IQNMI2) {
 					_IRQlow &= ~FCEU_IQNMI2;

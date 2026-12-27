@@ -128,6 +128,7 @@ static int deempcnt[8];
 
 void (*GameHBIRQHook)(void), (*GameHBIRQHook2)(void);
 void FP_FASTAPASS(1) (*PPU_hook)(uint32_t A);
+void (*GameA12Hook)(void);	/* when the CPU lets A12 of the PPU go up, outside of a picture */
 
 uint8_t vtoggle = 0;
 uint8_t XOffset = 0;
@@ -141,7 +142,6 @@ int scanline;
 static uint32_t scanlines_per_frame;
 
 uint8_t PPU[4];
-uint8_t PPUSPL;
 uint8_t NTARAM[0x800], PALRAM[0x20], SPRAM[0x100], SPRBUF[0x100];
 uint8_t UPALRAM[0x03];/* for 0x4/0x8/0xC addresses in palette, the ones in
 					 * 0x20 are 0 to not break fceu rendering.
@@ -185,10 +185,25 @@ static DECLFR(A2002) {
 	return ret;
 }
 
-static DECLFR(A200x) {	/* Not correct for $2004 reads. */
+static DECLFR(A200x) {
 	if (PPU_READ_NEEDS_LINE)
 		FCEUPPU_LineUpdate();
 	return PPUGenLatch;
+}
+
+static DECLFR(A2004) {
+	/* While a picture is drawn it's what sprites are looked up with. */
+	if (scanline < 240 && (ScreenON || SpriteON))
+		return A200x(A);
+	PPUGenLatch = SPRAM[PPU[3]];
+	if ((PPU[3] & 3) == 2)
+		PPUGenLatch &= 0xE3;
+	return PPUGenLatch;
+}
+
+#define A12_CHANGED(old) { \
+	if ((~(old) & RefreshAddr & 0x1000) && GameA12Hook && !(scanline < 240 && (ScreenON || SpriteON))) \
+		GameA12Hook(); \
 }
 
 static DECLFR(A2007) {
@@ -247,6 +262,7 @@ static DECLFR(A2007) {
 				RefreshAddr++;
 		}
 		if (PPU_hook) PPU_hook(RefreshAddr & 0x3fff);
+		A12_CHANGED(tmp);
 	}
 	return ret;
 }
@@ -278,7 +294,6 @@ static DECLFW(B2002) {
 static DECLFW(B2003) {
 	PPUGenLatch = V;
 	PPU[3] = V;
-	PPUSPL = V & 0x7;
 }
 
 /* For scanlines 0-255, the sprites whose rows cover each line, as bits
@@ -291,14 +306,7 @@ static uint8_t spr_lines_dirty = 1;
 static DECLFW(B2004) {
 	PPUGenLatch = V;
 	spr_lines_dirty = 1;
-	if (PPUSPL >= 8) {
-		if (PPU[3] >= 8)
-			SPRAM[PPU[3]] = V;
-	} else {
-		SPRAM[PPUSPL] = V;
-	}
-	PPU[3]++;
-	PPUSPL++;
+	SPRAM[PPU[3]++] = V;
 }
 
 static DECLFW(B2005) {
@@ -320,6 +328,7 @@ static DECLFW(B2005) {
 
 
 static DECLFW(B2006) {
+	uint32_t old = RefreshAddr;
 	FCEUPPU_LineUpdate();
 
 	PPUGenLatch = V;
@@ -333,11 +342,13 @@ static DECLFW(B2006) {
 		RefreshAddr = TempAddr;
 		if (PPU_hook)
 			PPU_hook(RefreshAddr);
+		A12_CHANGED(old);
 	}
 	vtoggle ^= 1;
 }
 
 static DECLFW(B2007) {
+	uint32_t old = RefreshAddr;
 	uint32_t tmp = RefreshAddr & 0x3FFF;
 	PPUGenLatch = V;
 	if (tmp < 0x2000) {
@@ -361,11 +372,15 @@ static DECLFW(B2007) {
 		RefreshAddr++;
 	if (PPU_hook)
 		PPU_hook(RefreshAddr & 0x3fff);
+	A12_CHANGED(old);
 }
 
 static DECLFW(B4014) {
 	uint32_t t = V << 8;
 	int x;
+
+	/* It waits for a cycle to stop the CPU, and for the APU's divider by two. */
+	X6502_Wait(1 + (~(timestampbase + timestamp) & 1));
 
 	for (x = 0; x < 256; x++)
 		X6502_DMW(0x2004, X6502_DMR(t + x));
@@ -1546,7 +1561,6 @@ void FCEUPPU_Init(void) {
 
 void FCEUPPU_Reset(void) {
 	VRAMBuffer = PPU[0] = PPU[1] = PPU_status = PPU[3] = 0;
-	PPUSPL = 0;
 	PPUGenLatch = 0;
 	RefreshAddr = TempAddr = 0;
 	vtoggle = 0;
@@ -1572,7 +1586,7 @@ void FCEUPPU_Power(void) {
 		BWrite[x + 2] = B2002;
 		ARead[x + 3] = A200x;
 		BWrite[x + 3] = B2003;
-		ARead[x + 4] = A200x;	/* A2004; */
+		ARead[x + 4] = A2004;
 		BWrite[x + 4] = B2004;
 		ARead[x + 5] = A200x;
 		BWrite[x + 5] = B2005;
@@ -1605,7 +1619,8 @@ int FCEUPPU_Loop(int skip) {
 		 * Timing is probably off, though.
 		 * NOTE:  Not having this here breaks a Super Donkey Kong game.
 		 */
-		PPU[3] = PPUSPL = 0;
+		if (ScreenON || SpriteON)
+			PPU[3] = 0;
 
 		/* I need to figure out the true nature and length of this delay. */
 		X6502_Run(12);
@@ -1641,6 +1656,9 @@ int FCEUPPU_Loop(int skip) {
 			}
 			X6502_Run(85 - 16);
 			if (ScreenON || SpriteON) {
+				/* an address left in $2003 puts what is there in the first 8 bytes */
+				if (PPU[3] >= 8)
+					memcpy(SPRAM, SPRAM + (PPU[3] & 0xF8), 8);
 				RefreshAddr = TempAddr;
 				if (PPU_hook) PPU_hook(RefreshAddr & 0x3fff);
 			}
@@ -1656,7 +1674,8 @@ int FCEUPPU_Loop(int skip) {
 #endif
 			ResetRL(XBuf);
 
-			X6502_Run(16 - kook);
+			/* a dot less in every other frame, if anything is shown */
+			X6502_Run(16 - (kook && !PAL && (ScreenON || SpriteON)));
 			kook ^= 1;
 		}
 		if (GameInfo->type == GIT_NSF)
@@ -1713,7 +1732,6 @@ SFORMAT FCEUPPU_STATEINFO[] = {
 	{ PPU, 0x4, "PPUR" },
 	{ &kook, 1, "KOOK" },
 	{ &ppudead, 1, "DEAD" },
-	{ &PPUSPL, 1, "PSPL" },
 	{ &XOffset, 1, "XOFF" },
 	{ &vtoggle, 1, "VTGL" },
 	{ &RefreshAddrT, 2 | FCEUSTATE_RLSB, "RADD" },

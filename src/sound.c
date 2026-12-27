@@ -107,6 +107,7 @@ static uint16_t nreg = 0;
 static uint8_t fcnt = 0;
 static int32_t fhcnt = 0;
 static int32_t fhinc = 0;
+static uint8_t fcnt_state = 0;	/* as states have it: 1 less without the 5-step mode */
 
 uint32_t soundtsoffs = 0;
 
@@ -416,13 +417,22 @@ static DECLFW(StatusWrite) {
 static DECLFR(StatusRead) {
 	int x;
 	uint8_t ret;
+	int32_t now;
 
+	/* What is due by the cycle that reads. The counts are still those at the
+	 * start of the opcode. */
+	now = (FCEU_SoundCycles + X6502_OpCycles()) * 48;
+	while (fhcnt <= now)
+		FrameSoundUpdate();
 	ret = SIRQStat;
 
 	for (x = 0; x < 4; x++) ret |= lengthcount[x] ? (1 << x) : 0;
 	if (DMCSize) ret |= 0x10;
 
-	{
+	/* The flag is set three cycles in a row. The first is just before the lengths. */
+	if (!fcnt && !(IRQFrameMode & 0x3) && fhcnt - now <= 48)
+		ret |= 0x40;
+	else if (fcnt != 1 || now - (fhcnt - (PAL ? fhinc : 7458 * 48)) > 0) {
 		SIRQStat &= ~0x40;
 		X6502_IRQEnd(FCEU_IQFCOUNT);
 	}
@@ -506,25 +516,30 @@ static void FASTAPASS(1) FrameSoundStuff(int V) {
 	}
 }
 
+/* From step fcnt to the next one, in 48ths of a cycle. Lengths go at 0 and 2; the
+ * 5-step mode waits longer before 0. */
+static int32_t FrameStep(void) {
+	if (fcnt == 3 && (IRQFrameMode & 0x2))
+		return PAL ? fhinc * 2 : 14910 * 48;
+	if (PAL)
+		return fhinc;
+	return (fcnt == 1 ? 7456 : 7458) * 48;
+}
+
 void FrameSoundUpdate(void) {
 	/* Linear counter:  Bit 0-6 of $4008
 	 * Length counter:  Bit 4-7 of $4003, $4007, $400b, $400f
 	 */
 
-	if (fcnt == 3) {
-		if (IRQFrameMode & 0x2)
-			fhcnt += fhinc;
-	}
-
 	FrameSoundStuff(fcnt);
-	fcnt = (fcnt + 1) & 3;
-
 	/* has to be moved here to fix Dragon Warrior 4
 	 * after irq inhibit fix for $4017 */
 	if (!fcnt && !(IRQFrameMode & 0x3)) {
 		SIRQStat |= 0x40;
 		X6502_IRQBegin(FCEU_IQFCOUNT);
 	}
+	fhcnt += FrameStep();
+	fcnt = (fcnt + 1) & 3;
 }
 
 static INLINE void tester(void) {
@@ -565,7 +580,6 @@ void FASTAPASS(1) FCEU_SoundCPUHook(int cycles) {
 	fhcnt -= cycles * 48;
 	if (fhcnt <= 0) {
 		FrameSoundUpdate();
-		fhcnt += fhinc;
 	}
 
 	DMCDMA();
@@ -1060,16 +1074,21 @@ static void RDoNoise(void) {
 static DECLFW(Write_IRQFM) {
 	SoundSync();
 	V = (V & 0xC0) >> 6;
+	IRQFrameMode = V;
 	fcnt = 0;
+	fhcnt = X6502_OpCycles() * 48;	/* from the start of the opcode, as all is counted */
+	if (!PAL)
+		fhcnt += (7460 + ((timestampbase + timestamp) & 1)) * 48 - FrameStep();
 	if (V & 2)
 		FrameSoundUpdate();
-	/* fcnt = 1; */
-	fhcnt = fhinc;
+	else {
+		fhcnt += FrameStep();
+		fcnt = 1;
+	}
 	if (V & 1) {
 		X6502_IRQEnd(FCEU_IQFCOUNT);
 		SIRQStat &= ~0x40;
 	}
-	IRQFrameMode = V;
 	SoundSchedule();
 }
 
@@ -1179,8 +1198,8 @@ due to that whole MegaMan 2 Game Genie thing.
 void FCEUSND_Reset(void) {
 	int x;
 
+	fcnt = 1;
 	fhcnt = fhinc;
-	fcnt = 0;
 	/* Power-on noise shift register state.
 	 *
 	 * Real hardware initializes the 15-bit noise LFSR to $0001 with bit
@@ -1421,7 +1440,7 @@ static int64_t old_acc[3] = { NO_OLD_ACC, NO_OLD_ACC, NO_OLD_ACC };
 
 SFORMAT FCEUSND_STATEINFO[] = {
 	{ &fhcnt, 4 | FCEUSTATE_RLSB, "FHCN" },
-	{ &fcnt, 1, "FCNT" },
+	{ &fcnt_state, 1, "FCNT" },
 	{ PSG, 0x10, "PSG" },
 	{ &EnabledChannels, 1, "ENCH" },
 	{ &IRQFrameMode, 1, "IQFM" },
@@ -1519,6 +1538,7 @@ SFORMAT FCEUSND_STATEINFO[] = {
 };
 
 void FCEUSND_SaveState(void) {
+	fcnt_state = (IRQFrameMode & 0x2) ? fcnt : (fcnt - 1) & 3;
 }
 
 /* The most a low-quality channel's accumulator is set to. */
@@ -1536,7 +1556,8 @@ void FCEUSND_LoadState(int version) {
 		DMCSize = 0;
 	if (DMCacc < 1 || DMCacc > 0x1AC)
 		DMCacc = 1;
-	if (fhcnt < 1 || fhcnt > fhinc * 2)
+	fcnt = (fcnt_state + !(IRQFrameMode & 0x2)) & 3;
+	if (fhcnt < 1 || fhcnt > fhinc * 2 + 48 * 8)
 		fhcnt = fhinc;
 	curfreq[0] &= 0x7FF;
 	curfreq[1] &= 0x7FF;

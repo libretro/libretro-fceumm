@@ -344,8 +344,8 @@ case 0x6B: {
 /* ASR */
 case 0x4B: LD_IM(AND;LSRA);
 
-/* ATX(OAL) Is this(OR with $EE) correct? */
-case 0xAB: LD_IM(_A|=0xEE;AND;_X=_A);
+/* ATX(OAL) What it ORs with varies, mostly it is all bits */
+case 0xAB: LD_IM(_A|=0xFF;AND;_X=_A);
 
 /* AXS */
 case 0xCB: LD_IM(AXS);
@@ -405,7 +405,7 @@ case 0xF2:ADDCYC(0xFF);
 		break;
 
 /* LAR */
-case 0xBB: RMW_ABY(_S&=x;_A=_X=_S;X_ZN(_X));
+case 0xBB: LD_ABY(_S&=x;_A=_X=_S;X_ZN(_X));
 
 /* LAX */
 case 0xA7: LD_ZP(LDA;LDX);
@@ -464,10 +464,10 @@ case 0x93: ST_IY(_A&_X&(((A-_Y)>>8)+1));
 case 0x9F: ST_ABY(_A&_X&(((A-_Y)>>8)+1));
 
 /* SYA */
-case 0x9C: ST_ABX(_Y&(((A-_X)>>8)+1));
+case 0x9C: ST_HIGH(_X, _Y);
 
 /* SXA */
-case 0x9E: ST_ABY(_X&(((A-_Y)>>8)+1));
+case 0x9E: ST_HIGH(_Y, _X);
 
 /* XAS */
 case 0x9B: _S=_A&_X;ST_ABY(_S& (((A-_Y)>>8)+1) );

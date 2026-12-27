@@ -158,12 +158,19 @@ void MMC3_clear(void) {
 	MMC3_cbSync();
 }
 
+/* Unless another chip is active */
+static void MMC3_a12(void) {
+	if (GameHBIRQHook == MMC3_clockCounter || GameHBIRQHook == MMC3_clockCounter_KickMaster)
+		MMC3_clockCounter();
+}
+
 static void MMC3_setHandlers () {
 	SetReadHandler (0x6000, 0x7FFF, MMC3_readWRAM);
 	SetWriteHandler(0x6000, 0x7FFF, MMC3_writeWRAM);
 	SetReadHandler (0x8000, 0xFFFF, CartBR);
 	SetWriteHandler(0x8000, 0xFFFF, MMC3_writeReg);
 	GameHBIRQHook = MMC3_clockCounter;
+	GameA12Hook = MMC3_a12;
 }
 
 static void MMC3_configure (void (*sync)(), uint8_t type, int (*prg)(uint8_t), int (*chr)(uint8_t), DECLFR((*read)), DECLFW((*write))) {

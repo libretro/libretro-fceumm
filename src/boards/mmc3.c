@@ -77,6 +77,7 @@ int MMC3CanWriteToWRAM(void) {
 
 static void MMC3_hb (void);
 static void MMC3_hb_KickMasterHack (void);
+static void MMC3_hb_PALStarWarsHack (void);
 void FixMMC3PRG(int V) {
 	if (V & 0x40) {
 		pwrap(0xC000, DRegBuf[6]);
@@ -214,6 +215,12 @@ static void MMC3_hb(void) {
 	ClockMMC3Counter();
 }
 
+/* Unless a board has a counter of its own */
+static void MMC3_a12(void) {
+	if (GameHBIRQHook == MMC3_hb || GameHBIRQHook == MMC3_hb_KickMasterHack || GameHBIRQHook == MMC3_hb_PALStarWarsHack)
+		ClockMMC3Counter();
+}
+
 static void MMC3_hb_KickMasterHack(void) {
 	if (scanline == 238) ClockMMC3Counter();
 	ClockMMC3Counter();
@@ -334,6 +341,7 @@ void GenMMC3_Init(CartInfo *info, int prg, int chr, int wram, int battery) {
 		GameHBIRQHook = MMC3_hb_PALStarWarsHack;
 	else
 		GameHBIRQHook = MMC3_hb;
+	GameA12Hook = MMC3_a12;
 	GameStateRestore = GenMMC3Restore;
 }
 

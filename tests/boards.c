@@ -1502,6 +1502,129 @@ static void test_flash(void)
    battery  = 0;
 }
 
+/* Does nothing for exactly n cycles, of which there have to be 50 or more */
+static void wait_cycles(unsigned n)
+{
+   unsigned turns, last;
+   while ((CODE + pc) % 0x100 > 0xE0)
+   {
+      code[pc++] = 0xEA;                        /* branches are not to cross a page */
+      n -= 2;
+   }
+   turns = (n - 30) / 1281;
+   n    -= turns * 1281;
+   if (turns)
+   {
+      op(0xA0, turns);                          /* ldy; ldx #255; dex; bne; dey; bne */
+      op(0xA2, 0xFF);
+      op(0xCA, 0xD0);
+      op(0xFD, 0x88);
+      op(0xD0, 0xF8);
+      n -= 1;
+   }
+   if (n & 1)
+   {
+      op(0xA5, 0x00);
+      n -= 3;
+   }
+   last = n > 1286 ? 255 : (n - 11) / 5;
+   last -= !(last & 1);                         /* an even number of cycles */
+   op(0xA2, last);
+   op(0xCA, 0xD0);
+   code[pc++] = 0xFD;
+   for (n -= last * 5 + 1; n; n -= 2)
+      code[pc++] = 0xEA;
+}
+
+/* Reads the flag of the frame counter twice, a cycle later each time. The sprite DMA
+ * before makes the counter start on the same half of the divider by two. */
+static void frame_flag_code(void)
+{
+   unsigned i;
+   for (i = 0; i < 8; i++)
+   {
+      store(0x4014, 0x02);
+      store(0x4017, 0x40);
+      store(0x4017, 0x00);
+      wait_cycles(29823 + i);
+      op_abs(0xAD, 0x4015);
+      op_abs(0xAE, 0x4015);
+      op(0x85, 0x50 + i);
+      op(0x86, 0x58 + i);
+   }
+   op_abs(0x4C, CODE + pc);
+}
+
+/* Reads sprite memory after writes from an address other than 0; an MMC3 counts when
+ * $2006 lets A12 go up; and some opcodes nobody was to use */
+static void cpu_ppu_code(void)
+{
+   unsigned i;
+   store(0x2001, 0x00);
+   store(0x2003, 0x86);
+   for (i = 0; i < 4; i++)
+      store(0x2004, 0xF1 + i);
+   for (i = 0; i < 4; i++)
+   {
+      store(0x2003, 0x86 + i);
+      op_abs(0xAD, 0x2004);
+      op(0x85, 0x50 + i);
+   }
+   op(0xA9, 0x12);
+   op(0xAB, 0x5A);                              /* a and x are the operand */
+   op(0x86, 0x54);
+   op(0xA0, 0xFF);                              /* ldy; ldx; shy $0580,x */
+   op(0xA2, 0x90);
+   op_abs(0x9C, 0x0580);                        /* to $0610, as 6 is what it stores */
+   op_abs(0xAD, 0x0610);
+   op(0x85, 0x55);
+   store(0xC000, 0x03);
+   store(0xC001, 0x00);
+   store(0xE000, 0x00);
+   store(0xE001, 0x00);
+   op(0x58, 0xEA);
+   for (i = 0; i < 4; i++)
+   {
+      op(0xA5, IRQ_SEEN);
+      op(0x85, 0x56 + i);
+      ppu_addr(0x0000);
+      ppu_addr(0x1000);
+   }
+   op_abs(0x4C, CODE + pc);
+}
+
+static void test_timing(void)
+{
+#define TIMING(name, mapper) \
+   { name, mapper, -1, 2, 1, { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 }
+   static const case_t flag = TIMING("0: the frame counter sets its flag for three cycles", 0);
+   static const case_t cpu  = TIMING("4: what the CPU does to sprites and to A12", 4);
+#undef TIMING
+   unsigned i, first = 0, second = 0;
+   int ok;
+
+   own_code = frame_flag_code;
+   ok       = play(&flag);
+   for (i = 0; i < 20; i++)
+      c.run();
+   for (i = 0; i < 8; i++)
+   {
+      first  = first  << 1 | (ram(0x50 + i) >> 6 & 1);
+      second = second << 1 | (ram(0x58 + i) >> 6 & 1);
+   }
+   c.unload_game();
+   check(ok && first == 0x0F && second == 0xFC, flag.name);
+
+   own_code = cpu_ppu_code;
+   ok       = play(&cpu);
+   for (i = 0; i < 4; i++)
+      ok = ok && ram(0x50 + i) == ((0x86 + i) % 4 == 2 ? (0xF1 + i) & 0xE3 : 0xF1 + i);
+   ok = ok && ram(0x54) == 0x5A && ram(0x55) == 0x06 && !ram(0x58) && ram(IRQ_SEEN);
+   c.unload_game();
+   check(ok, cpu.name);
+   own_code = NULL;
+}
+
 int main(int argc, char **argv)
 {
    void *lib = LIB_OPEN(argc > 1 ? argv[1] : "./fceumm_libretro.so");
@@ -1542,6 +1665,7 @@ int main(int argc, char **argv)
    test_states_of_chr();
    test_flash();
    test_irq();
+   test_timing();
 
    c.deinit();
    remove(ROM_NAME);

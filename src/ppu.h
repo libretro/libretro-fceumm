@@ -11,6 +11,7 @@ void FCEUPPU_SetVideoSystem(int w);
 
 extern void (*GameHBIRQHook)(void), (*GameHBIRQHook2)(void);
 extern void FP_FASTAPASS(1) (*PPU_hook)(uint32_t A);
+extern void (*GameA12Hook)(void);
 
 /* For cart.c and banksw.h, mostly */
 extern uint8_t NTARAM[0x800], *vnapage[4];

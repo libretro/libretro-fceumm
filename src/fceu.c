@@ -242,6 +242,7 @@ void ResetGameLoaded(void)
 
 	GameStateRestore = NULL;
 	PPU_hook = NULL;
+	GameA12Hook = NULL;
 	GameHBIRQHook = NULL;
 	GameHBIRQHook2 = NULL;
 

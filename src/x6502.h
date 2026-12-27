@@ -87,6 +87,12 @@ void X6502_Power(void);
 /* Moves the frame's cycles out of timestamp and sound_timestamp,
  * keeping the CPU's counters. */
 void X6502_Rebase(void);
+
+/* Cycles since the opcode that runs was fetched, for handlers. */
+int32_t X6502_OpCycles(void);
+
+/* The CPU does nothing for some cycles, for handlers. */
+void X6502_Wait(int32_t cycles);
 /* Fill in and take back X.count, X.tcount and x6502_sound_ts_state, the
  * counters as savestates store them. */
 void X6502_SaveState(void);
