@@ -178,6 +178,28 @@ static uint8_t vbl_missed;	/* read a dot before it was to be set, which stops it
 #define A_DOT_BEFORE_VBL_CHANGES() \
 	((int32_t)((timestamp - 4) * 48 - (uint32_t)x6502_count_base) >= (PAL ? -15 : -16))
 
+/* The PPU's bus keeps what was last on it for a while, each bit by itself. A read of
+ * $2002 refreshes the upper three bits, and one of the palette the lower six. */
+static uint8_t bus_refreshed;	/* the bits that were in this frame */
+static uint8_t bus_age[3];		/* frames since then for bits 0-4, bit 5, bits 6-7 */
+
+#define BUS_FRAMES 36			/* 600 ms, as measured */
+
+#define SET_BUS(V) (bus_refreshed = 0xFF, PPUGenLatch = (V))
+
+static void AgeBus(void) {
+	static const uint8_t bits[3] = { 0x1F, 0x20, 0xC0 };
+	int x;
+
+	for (x = 0; x < 3; x++) {
+		if (bus_refreshed & bits[x])
+			bus_age[x] = 0;
+		else if (bus_age[x] < BUS_FRAMES && ++bus_age[x] == BUS_FRAMES)
+			PPUGenLatch &= ~bits[x];
+	}
+	bus_refreshed = 0;
+}
+
 static DECLFR(A2002) {
 	uint8_t ret;
 
@@ -193,6 +215,7 @@ static DECLFR(A2002) {
 		vtoggle = 0;
 		PPU_status &= 0x7F;
 		PPUGenLatch = ret;
+		bus_refreshed |= 0xE0;
 	}
 
 	return ret;
@@ -208,10 +231,7 @@ static DECLFR(A2004) {
 	/* While a picture is drawn it's what sprites are looked up with. */
 	if (scanline < 240 && (ScreenON || SpriteON))
 		return A200x(A);
-	PPUGenLatch = SPRAM[PPU[3]];
-	if ((PPU[3] & 3) == 2)
-		PPUGenLatch &= 0xE3;
-	return PPUGenLatch;
+	return SET_BUS(SPRAM[PPU[3]] & ((PPU[3] & 3) == 2 ? 0xE3 : 0xFF));
 }
 
 #define A12_CHANGED(old) { \
@@ -235,6 +255,9 @@ static DECLFR(A2007) {
 			ret = PALRAM[tmp & 0x1F];
 		if (GRAYSCALE)
 			ret &= 0x30;
+		ret = (ret & 0x3F) | (PPUGenLatch & 0xC0);
+		PPUGenLatch = ret;
+		bus_refreshed |= 0x3F;
 		{
 			if ((tmp - 0x1000) < 0x2000)
 				VRAMBuffer = VPage[(tmp - 0x1000) >> 10][tmp - 0x1000];
@@ -246,7 +269,7 @@ static DECLFR(A2007) {
 		ret = VRAMBuffer;
 		{
 			if (PPU_hook) PPU_hook(tmp);
-			PPUGenLatch = VRAMBuffer;
+			SET_BUS(VRAMBuffer);
 			if (tmp < 0x2000) {
 				VRAMBuffer = VPage[tmp >> 10][tmp];
 			} else if (tmp < 0x3F00)
@@ -282,7 +305,7 @@ static DECLFR(A2007) {
 
 static DECLFW(B2000) {
 	FCEUPPU_LineUpdate();
-	PPUGenLatch = V;
+	SET_BUS(V);
 
 	if (!(PPU[0] & 0x80) && (V & 0x80) && (PPU_status & 0x80) &&
 			!(vbl_next == VBL_CLEARED && A_DOT_BEFORE_VBL_CHANGES()))
@@ -295,18 +318,18 @@ static DECLFW(B2000) {
 
 static DECLFW(B2001) {
 	FCEUPPU_LineUpdate();
-	PPUGenLatch = V;
+	SET_BUS(V);
 	PPU[1] = V;
 	if (V & 0xE0)
 		deemp = V >> 5;
 }
 
 static DECLFW(B2002) {
-	PPUGenLatch = V;
+	SET_BUS(V);
 }
 
 static DECLFW(B2003) {
-	PPUGenLatch = V;
+	SET_BUS(V);
 	PPU[3] = V;
 }
 
@@ -318,7 +341,7 @@ static uint8_t spr_lines_h;
 static uint8_t spr_lines_dirty = 1;
 
 static DECLFW(B2004) {
-	PPUGenLatch = V;
+	SET_BUS(V);
 	spr_lines_dirty = 1;
 	SPRAM[PPU[3]++] = V;
 }
@@ -326,7 +349,7 @@ static DECLFW(B2004) {
 static DECLFW(B2005) {
 	uint32_t tmp = TempAddr;
 	FCEUPPU_LineUpdate();
-	PPUGenLatch = V;
+	SET_BUS(V);
 	if (!vtoggle) {
 		tmp &= 0xFFE0;
 		tmp |= V >> 3;
@@ -345,7 +368,7 @@ static DECLFW(B2006) {
 	uint32_t old = RefreshAddr;
 	FCEUPPU_LineUpdate();
 
-	PPUGenLatch = V;
+	SET_BUS(V);
 	if (!vtoggle) {
 		TempAddr &= 0x00FF;
 		TempAddr |= (V & 0x3f) << 8;
@@ -364,7 +387,7 @@ static DECLFW(B2006) {
 static DECLFW(B2007) {
 	uint32_t old = RefreshAddr;
 	uint32_t tmp = RefreshAddr & 0x3FFF;
-	PPUGenLatch = V;
+	SET_BUS(V);
 	if (tmp < 0x2000) {
 		if (PPUCHRRAM & (1 << (tmp >> 10)))
 			VPage[tmp >> 10][tmp] = V;
@@ -1576,6 +1599,8 @@ void FCEUPPU_Init(void) {
 void FCEUPPU_Reset(void) {
 	VRAMBuffer = PPU[0] = PPU[1] = PPU_status = PPU[3] = 0;
 	PPUGenLatch = 0;
+	bus_refreshed = 0;
+	memset(bus_age, 0, sizeof(bus_age));
 	RefreshAddr = TempAddr = 0;
 	vtoggle = 0;
 	ppudead = 2;
@@ -1733,6 +1758,7 @@ int FCEUPPU_Loop(int skip) {
 		}
 	}
 
+	AgeBus();
 	{
 		FCEU_PutImage();
 		return(1);
@@ -1764,6 +1790,7 @@ SFORMAT FCEUPPU_STATEINFO[] = {
 	{ &TempAddrT, 2 | FCEUSTATE_RLSB, "TADD" },
 	{ &VRAMBuffer, 1, "VBUF" },
 	{ &PPUGenLatch, 1, "PGEN" },
+	{ bus_age, 3, "PBAG" },
 	{ UPALRAM, 0x3, "UPAL" },
 	{ 0 }
 };

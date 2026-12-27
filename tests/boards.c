@@ -1656,6 +1656,30 @@ static void both_dma_code(void)
    op_abs(0x4C, CODE + pc);
 }
 
+/* What the PPU's bus keeps: with a color, and after about 20 and 45 frames */
+static void ppu_bus_code(void)
+{
+   ppu_addr(0x3F00);
+   store(0x2007, 0x15);
+   ppu_addr(0x3F00);
+   store(0x2002, 0xFF);
+   op_abs(0xAD, 0x2007);
+   op(0x85, 0x50);
+   store(0x2002, 0xFF);
+   wait_cycles(300000);
+   wait_cycles(290000);
+   op_abs(0xAD, 0x2000);
+   op(0x85, 0x51);
+   wait_cycles(300000);
+   wait_cycles(300000);
+   wait_cycles(150000);
+   op_abs(0xAD, 0x2000);
+   op(0x85, 0x52);
+   op(0xA9, 0x01);
+   op(0x85, 0x53);
+   op_abs(0x4C, CODE + pc);
+}
+
 static void test_timing(void)
 {
 #define TIMING(name, mapper) \
@@ -1664,6 +1688,7 @@ static void test_timing(void)
    static const case_t blank = TIMING("0: a read that keeps the flag of the blanking off", 0);
    static const case_t cpu  = TIMING("4: what the CPU does to sprites and to A12", 4);
    static const case_t both = TIMING("0: samples are read during sprite DMA", 0);
+   static const case_t bus  = TIMING("0: the bus of the PPU fades", 0);
 #undef TIMING
    unsigned i, first = 0, second = 0;
    int ok;
@@ -1706,6 +1731,14 @@ static void test_timing(void)
    ok       = ok && ram(0x50) == 234;       /* 220 if each took four */
    c.unload_game();
    check(ok, both.name);
+
+   own_code = ppu_bus_code;
+   ok       = play(&bus);
+   for (i = 0; i < 50; i++)
+      c.run();
+   ok       = ok && ram(0x50) == 0xD5 && ram(0x51) == 0xFF && !ram(0x52) && ram(0x53) == 1;
+   c.unload_game();
+   check(ok, bus.name);
    own_code = NULL;
 }
 
