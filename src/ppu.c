@@ -976,6 +976,7 @@ static int32_t (*line_step)(void);
  * the sprites, or 64 dots later the first tiles of the next line. The hook is
  * called as long after the picture, in dots, as the CPU takes to see it. */
 #define HOOK_DOT 18
+#define MMC5_DOT 18		/* it sees the fourth dot of the line */
 #define HOOK_ON()         (GameHBIRQHook && (ScreenON || SpriteON))
 #define HOOK_BY_TILES()   (HOOK_ON() && (PPU[0] & 0x38) == 0x10)
 #define HOOK_BY_SPRITES() (HOOK_ON() && (PPU[0] & 0x38) != 0x18 && (PPU[0] & 0x38) != 0x10)
@@ -987,6 +988,7 @@ static int32_t LineStep(void) {
 
 static int32_t LineDone(void);
 static int32_t PictureDone(void);
+static int32_t LineSeen(void);
 static int32_t HBlankBeforeHook(void);
 static int32_t HBlankHook(void);
 static int32_t HBlankScroll(void);
@@ -1015,10 +1017,21 @@ static int32_t StartLine(void) {
 		HDNes_LineStart(scanline);
 #endif
 
-	if (MMC5Hack && (ScreenON || SpriteON)) MMC5_hb(scanline);
+	if (MMC5Hack && (ScreenON || SpriteON)) {
+		line_step = LineSeen;
+		return MMC5_DOT;
+	}
 
 	line_step = PictureDone;
 	return 256;
+}
+
+/* The MMC5 has found out that there's another line: see HOOK_DOT. */
+static int32_t LineSeen(void) {
+	if (ScreenON || SpriteON)
+		MMC5_hb(scanline);
+	line_step = PictureDone;
+	return 256 - MMC5_DOT;
 }
 
 static int32_t PictureDone(void) {

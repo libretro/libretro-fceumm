@@ -1968,6 +1968,42 @@ static void sprites_only_code(void)
    op_abs(0x4C, CODE + pc);
 }
 
+/* Where in the second line the MMC5 interrupts: the lower byte of where that came
+ * goes to $50 */
+static void mmc5_line_code(void)
+{
+   static const unsigned char irq[] = {
+      0x85, 0x40, 0x68, 0x85, 0x44, 0x68,       /* sta; pla; sta; pla */
+      0xA6, 0x43, 0x95, 0x50, 0xE6, 0x43,       /* ldx; sta $50,x; inc */
+      0x48, 0xA5, 0x44, 0x48,                   /* pha; lda; pha */
+      0xAD, 0x04, 0x52, 0xA5, 0x40, 0x40 };
+   unsigned slide, i;
+   op_abs(0x4C, CODE + pc + 3 + sizeof(irq));
+   nmi_vector = irq_vector = CODE + pc;
+   memcpy(code + pc, irq, sizeof(irq));
+   pc        += sizeof(irq);
+   slide      = (CODE + pc + 0xFF) & ~0xFFu;
+   op_abs(0x4C, slide + 100);
+   pc         = slide - CODE;
+   for (i = 0; i < 99; i++)
+      code[pc++] = 0xEA;
+   code[pc++] = 0x60;
+   store(0x4017, 0x40);
+   op(0xA9, 0x00);
+   op(0x85, 0x43);
+   op(0x58, 0xEA);
+   store(0x2001, 0x00);
+   store(0x5203, 0x01);
+   store(0x5204, 0x80);
+   op_abs(0x2C, 0x2002);
+   op_abs(0x2C, 0x2002);
+   op(0x10, 0xFB);
+   store(0x2001, 0x18);
+   wait_cycles(2370);
+   op_abs(0x20, slide);
+   op_abs(0x4C, CODE + pc);
+}
+
 static void test_timing(void)
 {
 #define REVISION(name, sub) \
@@ -1999,6 +2035,8 @@ static void test_timing(void)
       { 0x11, 0x0F, 0x01, 0x0000 }, { 0x10, 0x0F, 0x00, 0x0000 }
    };
    unsigned long got[5];
+   static const case_t line5 = { "5: where in a line it interrupts", 5, -1, 2, 1,
+      { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
    static const case_t miss  = { "0: sprite 0 misses what is below it", 0, -1, 2, 0,
       { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
 #undef TIMING
@@ -2109,6 +2147,13 @@ static void test_timing(void)
    ok       = play(&only) && ram(IRQ_SEEN);
    c.unload_game();
    check(ok, only.name);
+
+   own_code = mmc5_line_code;
+   ok       = play(&line5);
+   ok       = ok && ram(0x50) >= 57 && ram(0x50) <= 59;
+   nmi_vector = irq_vector = 0;
+   c.unload_game();
+   check(ok, line5.name);
 
    own_code = mmc3_revision_code;
    for (i = 0; i < 4; i++)
