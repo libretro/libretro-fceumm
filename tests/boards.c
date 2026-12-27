@@ -1797,6 +1797,48 @@ static void sample_irq_code(void)
    op_abs(0x4C, CODE + pc);
 }
 
+/* Where the MMC3 interrupts for the second line, by fetches of sprites and then of
+ * tiles: the lower byte of where that came goes to $50 and $51 */
+static void mmc3_line_code(void)
+{
+   static const unsigned char irq[] = {
+      0x85, 0x40, 0x68, 0x85, 0x44, 0x68,       /* sta; pla; sta; pla */
+      0xA6, 0x43, 0x95, 0x50, 0xE6, 0x43,       /* ldx; sta $50,x; inc */
+      0x48, 0xA5, 0x44, 0x48,                   /* pha; lda; pha */
+      0x8D, 0x00, 0xE0, 0xA5, 0x40, 0x40 };
+   unsigned slide, i;
+   op_abs(0x4C, CODE + pc + 3 + sizeof(irq));
+   nmi_vector = irq_vector = CODE + pc;
+   memcpy(code + pc, irq, sizeof(irq));
+   pc        += sizeof(irq);
+   slide      = (CODE + pc + 0xFF) & ~0xFFu;
+   op_abs(0x4C, slide + 100);
+   pc         = slide - CODE;
+   for (i = 0; i < 99; i++)
+      code[pc++] = 0xEA;
+   code[pc++] = 0x60;
+   store(0x4017, 0x40);
+   op(0xA9, 0x00);
+   op(0x85, 0x43);
+   op(0x58, 0xEA);
+   store(0xC000, 0x01);
+   for (i = 0; i < 2; i++)
+   {
+      store(0x2001, 0x00);
+      op_abs(0x2C, 0x2002);
+      op_abs(0x2C, 0x2002);
+      op(0x10, 0xFB);
+      store(0x2000, i ? 0x10 : 0x08);
+      store(0x2001, 0x18);
+      store(0xC001, 0x00);
+      store(0xE000, 0x00);
+      store(0xE001, 0x00);
+      wait_cycles(2300);
+      op_abs(0x20, slide);
+   }
+   op_abs(0x4C, CODE + pc);
+}
+
 static void test_timing(void)
 {
 #define TIMING(name, mapper) \
@@ -1808,6 +1850,7 @@ static void test_timing(void)
    static const case_t bus  = TIMING("0: the bus of the PPU fades", 0);
    static const case_t brk  = TIMING("0: an NMI during BRK", 0);
    static const case_t page = TIMING("0: an IRQ during a branch to another page", 0);
+   static const case_t rows = TIMING("4: where in a line it interrupts", 4);
    static const case_t taken = TIMING("0: the IRQ of a sample is taken back", 0);
 #undef TIMING
    unsigned i, first = 0, second = 0, hit = 0, early = 0, later = 0;
@@ -1890,6 +1933,13 @@ static void test_timing(void)
    ok       = play(&taken) && (ram(0x50) & 0x80) && !ram(IRQ_SEEN);
    c.unload_game();
    check(ok, taken.name);
+
+   own_code = mmc3_line_code;
+   /* that of the tiles is 277 dots before the other: they come on two lines more */
+   ok       = play(&rows) && ram(0x50) == 67 && ram(0x51) == 22;
+   nmi_vector = irq_vector = 0;
+   c.unload_game();
+   check(ok, rows.name);
    own_code = NULL;
 }
 

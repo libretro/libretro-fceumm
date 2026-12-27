@@ -960,6 +960,16 @@ void MMC5_hb(int);		/* Ugh ugh ugh. */
  * next. */
 static int32_t (*line_step)(void);
 
+/* The boards that count lines do so when A12 of the PPU rises, which is where
+ * it goes to the pattern table at $1000 after the one at $0000: either to fetch
+ * the sprites, or 64 dots later the first tiles of the next line. The hook is
+ * called as long after the picture, in dots, as the CPU takes to see it. */
+#define HOOK_DOT 18
+#define HOOK_ON()         (GameHBIRQHook && (ScreenON || SpriteON))
+#define HOOK_BY_TILES()   (HOOK_ON() && (PPU[0] & 0x38) == 0x10)
+#define HOOK_BY_SPRITES() (HOOK_ON() && (PPU[0] & 0x38) != 0x18 && (PPU[0] & 0x38) != 0x10)
+
+
 static int32_t LineStep(void) {
 	return line_step();
 }
@@ -971,6 +981,7 @@ static int32_t HBlankHook(void);
 static int32_t HBlankScroll(void);
 static int32_t HBlankLateHook(void);
 static int32_t HBlankDone(void);
+static int32_t HBlankTileHook(void);
 
 static int32_t ExtraLineDone(void) {
 	scanline++;
@@ -1061,7 +1072,7 @@ static int32_t PictureDone(void) {
 	if (ScreenON || SpriteON)
 		FetchSpriteData();
 
-	if (GameHBIRQHook && (ScreenON || SpriteON) && ((PPU[0] & 0x38) != 0x18)) {
+	if (HOOK_BY_SPRITES()) {
 		line_step = HBlankBeforeHook;
 	} else {
 		line_step = HBlankScroll;	/* Tried 65, caused problems with Slalom(maybe others) */
@@ -1072,7 +1083,7 @@ static int32_t PictureDone(void) {
 static int32_t HBlankBeforeHook(void) {
 	Fixit2();
 	line_step = HBlankHook;
-	return 4;
+	return HOOK_DOT - 6;
 }
 
 static int32_t HBlankHook(void) {
@@ -1080,7 +1091,7 @@ static int32_t HBlankHook(void) {
 	if (GameHBIRQHook)
 		GameHBIRQHook();
 	line_step = HBlankDone;
-	return 85 - 16 - 10;
+	return 85 - 16 - HOOK_DOT;
 }
 
 static int32_t HBlankScroll(void) {
@@ -1091,7 +1102,7 @@ static int32_t HBlankScroll(void) {
 
 static int32_t HBlankLateHook(void) {
 	/* A semi-hack for Star Trek: 25th Anniversary */
-	if (GameHBIRQHook && (ScreenON || SpriteON) && ((PPU[0] & 0x38) != 0x18))
+	if (HOOK_BY_SPRITES())
 		GameHBIRQHook();
 	return HBlankDone();
 }
@@ -1109,8 +1120,22 @@ static int32_t HBlankDone(void) {
 #endif
 		ResetRL(XBuf + (scanline << 8));
 	}
+	if (HOOK_BY_TILES()) {
+		line_step = HBlankTileHook;
+		return 13;
+	}
 	line_step = LineDone;
 	return 16;
+}
+
+static int32_t HBlankTileHook(void) {
+	if (HOOK_BY_TILES()) {
+		scanline--;	/* it's still that line */
+		GameHBIRQHook();
+		scanline++;
+	}
+	line_step = LineDone;
+	return 3;
 }
 
 /* The CPU can't see the picture being drawn, or the PPU getting ready for
@@ -1127,12 +1152,12 @@ static int32_t LineAhead(void) {
 		return 0;
 #endif
 	if (line_step == HBlankBeforeHook)
-		return 4;
+		return HOOK_DOT - 6;
 	if (line_step == HBlankScroll)
 		return 85 - 6 - 16;
 	if (line_step != PictureDone && line_step != LineDone)
 		return 0;
-	cycles = 6 + ((GameHBIRQHook && (ScreenON || SpriteON) && ((PPU[0] & 0x38) != 0x18)) ? 4 : 85 - 6 - 16);
+	cycles = HOOK_BY_SPRITES() ? HOOK_DOT : 85 - 16;
 	if (line_step == LineDone)
 		cycles += 256;
 	return cycles;
@@ -1689,14 +1714,16 @@ int FCEUPPU_Loop(int skip) {
 		}
 		vbl_next = VBL_KEPT;
 		PPU_status &= 0x1f;
-		X6502_Run(256);
+		/* the first tiles after the blanking raise A12 as well */
+		X6502_Run(HOOK_DOT);
+		if (HOOK_BY_TILES())
+			GameHBIRQHook();
+		X6502_Run(256 - HOOK_DOT);
 
 		{
 			int x;
 
 			if (ScreenON || SpriteON) {
-				if (GameHBIRQHook && ((PPU[0] & 0x38) != 0x18))
-					GameHBIRQHook();
 				if (PPU_hook)
 					for (x = 0; x < 42; x++) {
 						PPU_hook(0x2000); PPU_hook(0);
@@ -1704,7 +1731,10 @@ int FCEUPPU_Loop(int skip) {
 				if (GameHBIRQHook2)
 					GameHBIRQHook2();
 			}
-			X6502_Run(85 - 16);
+			X6502_Run(HOOK_DOT);
+			if (HOOK_BY_SPRITES())
+				GameHBIRQHook();
+			X6502_Run(85 - 16 - HOOK_DOT);
 			if (ScreenON || SpriteON) {
 				/* an address left in $2003 puts what is there in the first 8 bytes */
 				if (PPU[3] >= 8)
@@ -1726,7 +1756,11 @@ int FCEUPPU_Loop(int skip) {
 
 			/* a dot less in every other frame, if anything is shown */
 			X6502_Run(12);
-			X6502_Run(4 - (kook && !PAL && (ScreenON || SpriteON)));
+			x = kook && !PAL && (ScreenON || SpriteON);
+			X6502_Run(1);
+			if (HOOK_BY_TILES())
+				GameHBIRQHook();
+			X6502_Run(3 - x);
 			kook ^= 1;
 		}
 		if (GameInfo->type == GIT_NSF)
