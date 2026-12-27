@@ -302,15 +302,25 @@ static DECLFW(Write5000)
       after_power = 0;
       dipsw_enable = A >= 0x5020;   /* The DIP switch change on soft-reset is enabled if the first write after power-on is not to $501x */
    }
-   if (FK23_ENABLED && (A & (0x10 << dipswitch)))
+   if (FK23_ENABLED)
    {
-      fk23_regs[A & (subType == 3? 7: 3)] = V;
-      SyncPRG();
-      SyncCHR();
+      if (A & (0x10 << dipswitch))
+      {
+         fk23_regs[A & (subType == 3? 7: 3)] = V;
+         SyncPRG();
+         SyncCHR();
+      }
    }
    else
       /* FK23C Registers disabled, $5000-$5FFF maps to the second 4 KiB of the 8 KiB WRAM bank 2 */
       CartBW(A, V);
+}
+
+static DECLFR(Read5000) /* Only used by submapper 2 (FS005) */
+{
+   if (!FK23_ENABLED)
+      return CartBR(A); /* the WRAM that Write5000 stores to */
+   return X.DB;
 }
 
 static DECLFW(Write8000)
@@ -467,6 +477,8 @@ static void Power(void)
    {
       SetReadHandler(0x6000, 0x7FFF, CartBR);
       SetWriteHandler(0x6000, 0x7FFF, CartBW);
+      if (subType == 2)
+         SetReadHandler(0x5000, 0x5FFF, Read5000);
       FCEU_CheatAddRAM((WRAMSIZE >> 10) < 8 ? (WRAMSIZE >> 10) : 8, 0x6000, WRAM);
    }
 }
