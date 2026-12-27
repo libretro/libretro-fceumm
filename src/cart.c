@@ -154,11 +154,22 @@ void SetupCartCHRMapping(int chip, uint8_t *p, uint32_t size, int ram) {
 	CHRram[chip] = ram;
 }
 
-/* A chip smaller than what is mapped of it repeats: fills 'size' bytes
- * with the first 'chip', a power of two. */
-void RepeatChip(uint8_t *p, uint32_t chip, uint32_t size) {
-	for (; chip < size; chip <<= 1)
-		memcpy(p + chip, p, chip);
+/* What is mapped of a ROM is 'size' bytes, a power of two, of which it has the
+ * first 'used'. A smaller chip repeats. If it's no power of two there are two
+ * chips, of which the second repeats: with 80K, the last 16K are in the last
+ * bank of 128K as well. */
+void RepeatChip(uint8_t *p, uint32_t used, uint32_t size) {
+	while (used && used < size) {
+		uint32_t half = size >> 1;
+		if (used <= half) {
+			RepeatChip(p, used, half);
+			memcpy(p + half, p, half);
+			return;
+		}
+		p    += half;
+		used -= half;
+		size  = half;
+	}
 }
 
 DECLFR(CartBR) {

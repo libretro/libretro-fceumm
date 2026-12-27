@@ -805,7 +805,6 @@ static void UNIFGI(int h) {
 int UNIFLoad(const char *name, FCEUFILE *fp) {
 	struct md5_context md5;
 	uint64_t prg_size_bytes = 0, chr_size_bytes = 0;
-	uint32_t prg_chip, chr_chip = 0;
 
 	FCEU_fseek(fp, 0, SEEK_SET);
 	/* unhead is a file-scope static; if FCEU_fread reads fewer than 4 bytes
@@ -841,10 +840,8 @@ int UNIFLoad(const char *name, FCEUFILE *fp) {
 		VROM_size = (VROM_size >> 3) + ((VROM_size & 7) ? 1: 0);
 	}
 
-	prg_chip = FixRomSize(UNIF_PRGROMSize, 1);
 	UNIF_PRGROMSize = FixRomSize(UNIF_PRGROMSize, 0x4000);
 	if (UNIF_CHRROMSize) {
-		chr_chip = FixRomSize(UNIF_CHRROMSize, 1);
 		UNIF_CHRROMSize = FixRomSize(UNIF_CHRROMSize, 8192);
 	}
 
@@ -872,10 +869,10 @@ int UNIFLoad(const char *name, FCEUFILE *fp) {
 
 	/* What the chips leave open reads as open bus. */
 	memset(ROM + prg_size_bytes, 0xFF, UNIF_PRGROMSize - prg_size_bytes);
-	RepeatChip(ROM, prg_chip, UNIF_PRGROMSize);
+	RepeatChip(ROM, (uint32_t)prg_size_bytes, UNIF_PRGROMSize);
 	if (VROM) {
 		memset(VROM + chr_size_bytes, 0xFF, UNIF_CHRROMSize - chr_size_bytes);
-		RepeatChip(VROM, chr_chip, UNIF_CHRROMSize);
+		RepeatChip(VROM, (uint32_t)chr_size_bytes, UNIF_CHRROMSize);
 	}
 
 	/* Note: Use raw size in bytes for checksums */

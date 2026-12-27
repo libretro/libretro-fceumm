@@ -75,7 +75,7 @@ extern uint8_t *CHRptr[32];
 extern uint32_t PRGsize[32];
 extern uint32_t CHRsize[32];
 
-void RepeatChip(uint8_t *p, uint32_t chip, uint32_t size);
+void RepeatChip(uint8_t *p, uint32_t used, uint32_t size);
 
 extern uint32_t PRGmask2[32];
 extern uint32_t PRGmask4[32];

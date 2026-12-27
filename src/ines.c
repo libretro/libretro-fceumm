@@ -1292,7 +1292,7 @@ static int iNES_LoadFile(const char *name, FCEUFILE *fp)
       return 0;
    if (got != (uint32_t)iNESCart.PRGRomSize)
       FCEU_PrintError(" PRG ROM block truncated; remaining bytes left as 0xFF (open bus).\n");
-   RepeatChip(ROM, rom_chip, rom_size_pow2);
+   RepeatChip(ROM, iNESCart.PRGRomSize, rom_size_pow2);
 
    if (iNESCart.CHRRomSize) {
       rom_chip       = uppow2(iNESCart.CHRRomSize);
@@ -1302,7 +1302,7 @@ static int iNES_LoadFile(const char *name, FCEUFILE *fp)
          return 0;
       if (got != (uint32_t)iNESCart.CHRRomSize)
          FCEU_PrintError(" CHR ROM block truncated; remaining bytes left as 0xFF.\n");
-      RepeatChip(VROM, rom_chip, vrom_size_pow2);
+      RepeatChip(VROM, iNESCart.CHRRomSize, vrom_size_pow2);
    }
 
    if (iNESCart.miscROMSize) {

@@ -64,7 +64,7 @@ static unsigned char ram(unsigned addr)
 
 static void put(const void *data, size_t size)
 {
-   memcpy(file + file_size, data, size);
+   memmove(file + file_size, data, size);
    file_size += size;
 }
 
@@ -182,6 +182,28 @@ static void test_ines(void)
    }
    else
       check(0, "iNES: a 2 KiB ROM repeats");
+
+   /* 80 KiB of PRG on an MMC1: only the last 16 have the program */
+   memset(file + 4, 0, 12);
+   file[4] = 5;
+   file[5] = 1;
+   file[6] = 0x10;
+   memset(file + 16, 0, 5 * 0x4000);
+   small_program(file + 16 + 4 * 0x4000, 0x4000);
+   memset(file + 16 + 5 * 0x4000, 0, 0x2000);
+   file_size = 16 + 5 * 0x4000 + 0x2000;
+   if (load_file())
+   {
+      unsigned char count;
+      run_frame();
+      run_frame();
+      count = ram(0x21);
+      run_frame();
+      check(ram(0x21) != count, "iNES: the last bank of 80 KiB is the last");
+      c.unload_game();
+   }
+   else
+      check(0, "iNES: the last bank of 80 KiB is the last");
 }
 
 /* The same frames from the disk and from memory. */
