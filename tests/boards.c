@@ -2004,6 +2004,33 @@ static void mmc5_line_code(void)
    op_abs(0x4C, CODE + pc);
 }
 
+/* $2004 is read 16 times during a line, all sprites being at $AA: they go to $50 on */
+static void sprites_bus_code(void)
+{
+   unsigned i;
+   op(0xA2, 0x00);
+   op(0xA9, 0xAA);
+   op_abs(0x9D, 0x0200);
+   op(0xE8, 0xD0);
+   code[pc++] = 0xFA;
+   store(0x2000, 0x00);
+   store(0x2001, 0x00);
+   op_abs(0x2C, 0x2002);
+   op_abs(0x2C, 0x2002);
+   op(0x10, 0xFB);
+   store(0x2003, 0x00);
+   store(0x4014, 0x02);
+   store(0x2001, 0x1E);
+   wait_cycles(3000);
+   for (i = 0; i < 16; i++)
+   {
+      op_abs(0xAD, 0x2004);
+      op(0x85, 0x50 + i);
+   }
+   store(0x2001, 0x00);
+   op_abs(0x4C, CODE + pc);
+}
+
 static void test_timing(void)
 {
 #define REVISION(name, sub) \
@@ -2037,6 +2064,9 @@ static void test_timing(void)
    unsigned long got[5];
    static const case_t line5 = { "5: where in a line it interrupts", 5, -1, 2, 1,
       { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+   static const case_t look  = { "0: $2004 while a line is drawn", 0, -1, 2, 1,
+      { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+   unsigned cleared = 0, looked = 0;
    static const case_t miss  = { "0: sprite 0 misses what is below it", 0, -1, 2, 0,
       { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
 #undef TIMING
@@ -2154,6 +2184,17 @@ static void test_timing(void)
    nmi_vector = irq_vector = 0;
    c.unload_game();
    check(ok, line5.name);
+
+   own_code = sprites_bus_code;
+   ok       = play(&look);
+   for (i = 0; i < 16; i++)
+   {
+      cleared += ram(0x50 + i) == 0xFF;
+      looked  += ram(0x50 + i) == 0xAA;
+   }
+   ok = ok && cleared + looked == 16 && cleared > 3 && looked > 6;
+   c.unload_game();
+   check(ok, look.name);
 
    own_code = mmc3_revision_code;
    for (i = 0; i < 4; i++)

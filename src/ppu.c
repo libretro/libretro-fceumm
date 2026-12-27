@@ -227,10 +227,69 @@ static DECLFR(A200x) {
 	return PPUGenLatch;
 }
 
+#define GETLASTPIXEL    (PAL ? ((timestamp * 48 - linestartts) / 15) : ((timestamp * 48 - linestartts) >> 4))
+
+static int linestartts;
+
+/* What $2004 reads while a line is drawn: where the PPU is looking for the sprites
+ * of the next one, which it copies out of OAM eight at a time and then fetches the
+ * tiles of. Starts over for each read, as next to nothing reads it then. */
+static uint8_t SpritesBus(const uint8_t *oam, int line, int height, int dot) {
+	uint8_t copy[32];
+	uint8_t value = 0xFF;
+	int addr = 0, count = 0, done = 0;	/* count is of the bytes copied */
+	int i;
+
+	if (dot <= 64)
+		return dot ? 0xFF : oam[0];	/* the copies are cleared */
+
+	memset(copy, 0xFF, sizeof(copy));
+	for (i = 65; i <= dot && i <= 256; i += 2) {
+		int byte = addr & 3;
+
+		value = oam[addr];
+		if (byte == 2)
+			value &= 0xE3;
+		if (done) {
+			addr = (addr + 4) & 0xFC;
+			continue;
+		}
+		if (count < 32)
+			copy[count] = value;
+
+		if ((count < 32 && byte) || (unsigned)(line - value) < (unsigned)height) {
+			count += count < 32;
+			addr++;
+		} else if (count < 32)
+			addr += 4;
+		else
+			/* once there are eight, it goes to the next byte as well by mistake */
+			addr += byte == 3 ? 1 : 5;
+		done = addr >> 8;
+		addr &= 0xFF;
+	}
+
+	if (dot > 320)
+		return copy[0];
+	if (dot > 256) {
+		i = (dot - 257) & 7;
+		return copy[((dot - 257) >> 3) * 4 + (i < 3 ? i : 3)];
+	}
+	return value;
+}
+
 static DECLFR(A2004) {
-	/* While a picture is drawn it's what sprites are looked up with. */
-	if (scanline < 240 && (ScreenON || SpriteON))
-		return A200x(A);
+	if (scanline < 240 && (ScreenON || SpriteON)) {
+		int line = scanline;
+		int dot  = GETLASTPIXEL - 30;	/* as the CPU reads it before its cycle ends */
+
+		if (dot < 0) {	/* the line before it hasn't ended */
+			dot += 341;
+			line--;
+		}
+		if (line >= 0)
+			return SET_BUS(SpritesBus(SPRAM, line, 8 + ((PPU[0] & 0x20) >> 2), dot));
+	}
 	return SET_BUS(SPRAM[PPU[3]] & ((PPU[3] & 3) == 2 ? 0xE3 : 0xFF));
 }
 
@@ -430,11 +489,9 @@ static DECLFW(B4014) {
 
 #define PAL(c)  ((c) + cc)
 
-#define GETLASTPIXEL    (PAL ? ((timestamp * 48 - linestartts) / 15) : ((timestamp * 48 - linestartts) >> 4))
 
 static uint8_t *Pline, *Plinef;
 static int firsttile;
-static int linestartts;
 static int tofix = 0;
 
 static void ResetRL(uint8_t *target) {
