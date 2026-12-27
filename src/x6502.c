@@ -199,6 +199,8 @@ static int32_t run_due;     /* ... or after that, for more than the mapper's hoo
 /* These are not among the locals, to leave the host's registers to those. */
 static uint32_t run_op_ts;  /* timestamp at the last opcode fetch */
 static uint8_t run_db;      /* the data bus between opcodes */
+int32_t x6502_op_cycles;    /* for the sound's hook: those of the opcode it is run for */
+int32_t x6502_dma_cycles;   /* ... and those the CPU was halted for before it */
 static uint8_t run_old_i;   /* the I flag polled is that from before the last opcode */
 static uint32_t loop_pc, loop_regs, loop_nz, loop_ts; /* for LOOPED */
 static uint8_t loop_p;
@@ -309,6 +311,8 @@ static NOINLINE uint8_t RunHooks(uint32_t now, uint32_t before, uint8_t db, uint
 		if (FCEU_SoundCycles >= FCEU_SoundNext) {
 			int32_t cycles = FCEU_SoundCycles;
 			FCEU_SoundCycles = 0;
+			x6502_op_cycles = (int32_t)(now - start);
+			x6502_dma_cycles = (int32_t)(start - before);
 			FCEU_SoundCPUHook(cycles);
 		}
 	}

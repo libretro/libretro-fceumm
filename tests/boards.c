@@ -1631,6 +1631,31 @@ static void cpu_ppu_code(void)
    op_abs(0x4C, CODE + pc);
 }
 
+/* 53 times the DMA of the sprites while the DMC reads a byte every 432 cycles, then what
+ * is left until the frame counter sets its flag, in laps of nine cycles */
+static void both_dma_code(void)
+{
+   unsigned i;
+   store(0x4014, 0x02);
+   store(0x4017, 0x40);
+   store(0x4017, 0x00);
+   store(0x4010, 0x4F);
+   store(0x4012, 0x00);
+   store(0x4013, 0x00);
+   store(0x4015, 0x10);
+   for (i = 0; i < 53; i++)
+      store(0x4014, 0x02);
+   while ((CODE + pc) % 0x100 > 0xE0)
+      code[pc++] = 0xEA;
+   op(0xA2, 0x00);                              /* ldx; inx; bit $4015; bvc */
+   code[pc++] = 0xE8;
+   op_abs(0x2C, 0x4015);
+   op(0x50, 0xFA);
+   op(0x86, 0x50);
+   store(0x4015, 0x00);
+   op_abs(0x4C, CODE + pc);
+}
+
 static void test_timing(void)
 {
 #define TIMING(name, mapper) \
@@ -1638,6 +1663,7 @@ static void test_timing(void)
    static const case_t flag = TIMING("0: the frame counter sets its flag for three cycles", 0);
    static const case_t blank = TIMING("0: a read that keeps the flag of the blanking off", 0);
    static const case_t cpu  = TIMING("4: what the CPU does to sprites and to A12", 4);
+   static const case_t both = TIMING("0: samples are read during sprite DMA", 0);
 #undef TIMING
    unsigned i, first = 0, second = 0;
    int ok;
@@ -1674,6 +1700,12 @@ static void test_timing(void)
    ok = ok && ram(0x54) == 0x5A && ram(0x55) == 0x06 && !ram(0x58) && ram(IRQ_SEEN);
    c.unload_game();
    check(ok, cpu.name);
+
+   own_code = both_dma_code;
+   ok       = play(&both);
+   ok       = ok && ram(0x50) == 234;       /* 220 if each took four */
+   c.unload_game();
+   check(ok, both.name);
    own_code = NULL;
 }
 

@@ -90,6 +90,7 @@ void X6502_Rebase(void);
 
 /* Cycles since the opcode that runs was fetched, for handlers. */
 int32_t X6502_OpCycles(void);
+extern int32_t x6502_op_cycles, x6502_dma_cycles;
 
 /* The CPU does nothing for some cycles, for handlers. */
 void X6502_Wait(int32_t cycles);

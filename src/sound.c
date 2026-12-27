@@ -554,11 +554,33 @@ static INLINE void tester(void) {
 	}
 }
 
-static INLINE void DMCDMA(void) {
+/* The opcodes whose last cycle is a write */
+static const uint16_t WritesLast[16] = {
+	0xC1C8, 0xC8C8, 0xC0C8, 0xC8C8, 0xC1C8, 0xC8C8, 0xC0C8, 0xC8C8,
+	0xF0FA, 0xFAFA, 0x0000, 0x0000, 0xC0C8, 0xC8C8, 0xC0C8, 0xC8C8
+};
+
+/* The cycles it takes to read a byte of the sample that is wanted in the last
+ * late ones up to the end of an opcode. The CPU only halts on a read, and the
+ * byte is read on every other cycle: that makes three if it comes with a write,
+ * or else four. The sprites' DMA has the CPU halted already, so two do, but its
+ * end can come between. taken are the cycles that bytes before took. */
+static int DMCDMACycles(int32_t late, int opcode, int taken) {
+	int32_t left = late - x6502_op_cycles + taken;	/* ... to the end of that DMA */
+
+	if (x6502_dma_cycles >= 513 && left > 0)
+		return left == 1 ? 3 : left == 3 ? 1 : 2;
+	if (opcode == 0x00)			/* BRK */
+		return (late == 3 || late == 5) ? 3 : 4;
+	if (opcode == 0x20)			/* JSR */
+		return late == 2 ? 3 : 4;
+	return (late == 1 && (WritesLast[opcode >> 4] >> (opcode & 15) & 1)) ? 3 : 4;
+}
+
+static INLINE void DMCDMA(int cycles) {
 	if (DMCSize && !DMCHaveDMA) {
-		X6502_DMR(0x8000 + DMCAddress);
-		X6502_DMR(0x8000 + DMCAddress);
-		X6502_DMR(0x8000 + DMCAddress);
+		while (--cycles)
+			X6502_DMR(0x8000 + DMCAddress);
 		DMCDMABuf = X6502_DMR(0x8000 + DMCAddress);
 		DMCHaveDMA = 1;
 		DMCAddress = (DMCAddress + 1) & 0x7fff;
@@ -577,12 +599,15 @@ static INLINE void DMCDMA(void) {
 }
 
 void FASTAPASS(1) FCEU_SoundCPUHook(int cycles) {
+	int const opcode = X.DB;
+	int taken = 0;
+
 	fhcnt -= cycles * 48;
 	if (fhcnt <= 0) {
 		FrameSoundUpdate();
 	}
 
-	DMCDMA();
+	DMCDMA(3);
 	DMCacc -= cycles;
 
 	while (DMCacc <= 0) {
@@ -608,6 +633,11 @@ void FASTAPASS(1) FCEU_SoundCPUHook(int cycles) {
 		DMCBitCount = (DMCBitCount + 1) & 7;
 		DMCShift >>= 1;
 		tester();
+		if (DMCSize && !DMCHaveDMA) {
+			int n = DMCDMACycles(DMCPeriod - DMCacc + 1, opcode, taken);
+			DMCDMA(n);
+			taken += n;
+		}
 	}
 	SoundSchedule();
 }
@@ -1253,7 +1283,7 @@ void FCEUSND_Reset(void) {
 	DMCAddress = 0;
 	DMCSize = 0;
 	DMCShift = 0;
-	DMCacc=1;
+	DMCacc=2 - ((timestampbase + timestamp) & 1);	/* on an even cycle, as the DMA of the sprites */
 	DMCBitCount=0;
 	FCEU_SoundCycles = 0;
 	SoundSchedule();
