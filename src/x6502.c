@@ -198,6 +198,7 @@ static int32_t run_limit;   /* the first of these two */
 static int32_t run_due;     /* ... or after that, for more than the mapper's hook */
 /* These are not among the locals, to leave the host's registers to those. */
 static uint32_t run_op_ts;  /* timestamp at the last opcode fetch */
+static uint32_t run_vectored; /* timestamp BRK or an IRQ last ended at */
 static uint8_t run_db;      /* the data bus between opcodes */
 int32_t x6502_op_cycles;    /* for the sound's hook: those of the opcode it is run for */
 int32_t x6502_dma_cycles;   /* ... and those the CPU was halted for before it */
@@ -392,6 +393,17 @@ static NOINLINE uint8_t RunHooks(uint32_t now, uint32_t before, uint8_t db, uint
  * there as well and need no handler. */
 #define OPERAND() (page ? (_DB = page[_PC]) : RdMem(_PC))
 
+/* The CPU looks for interrupts a cycle before the end of an opcode, or before the
+ * third cycle of a branch if that is its last. So what comes during a longer one has
+ * to be known by its end. It has no write, whichever opcode the sound is told. */
+#define LATE_CYCLES() {								\
+	if ((int32_t)now >= run_due) {					\
+		RunHooks(now, run_op_ts, 0x10, now);		\
+		now = timestamp;							\
+		loop_pc = NO_LOOP;							\
+	}												\
+}
+
 #define JR(cond) {									\
 	if (cond)										\
 	{												\
@@ -402,8 +414,10 @@ static NOINLINE uint8_t RunHooks(uint32_t now, uint32_t before, uint8_t db, uint
 		ADDCYC(1);									\
 		tmp = _PC;									\
 		_PC = (_PC + disp) & 0xFFFF;				\
-		if ((tmp ^ _PC) & 0x100)					\
+		if ((tmp ^ _PC) & 0x100) {					\
 			ADDCYC(1);								\
+			LATE_CYCLES();							\
+		}											\
 		if (disp < 0)								\
 			LOOPED();								\
 	} else _PC++;									\
@@ -667,8 +681,19 @@ void FASTAPASS(1) X6502_IRQEnd(int w) {
 	_IRQlow &= ~w;
 }
 
+/* The NMI comes when the run ends. If BRK or an IRQ took the last seven cycles of
+ * it, one that came in the first five has its vector read in place of the other.
+ * One that came later waits for an opcode, as those cycles don't end with a look
+ * for interrupts. */
 void TriggerNMI(void) {
-	_IRQlow |= FCEU_IQNMI;
+	if (run_vectored != timestamp)
+		_IRQlow |= FCEU_IQNMI;
+	else if ((int32_t)timestamp - run_end < 2)
+		_IRQlow |= FCEU_IQNMI2;
+	else {
+		X.PC  = ARead[0xFFFA](0xFFFA);
+		X.PC |= ARead[0xFFFB](0xFFFB) << 8;
+	}
 }
 
 void TriggerNMI2(void) {
@@ -701,6 +726,7 @@ int32_t X6502_OpCycles(void) {
 void X6502_Rebase(void) {
 	x6502_count_base = (int32_t)((uint32_t)x6502_count_base - timestamp * 48);
 	run_op_ts -= timestamp;
+	run_vectored -= timestamp;
 	timestamp = 0;
 	x6502_sound_lag = 0;
 }
@@ -720,6 +746,7 @@ void X6502_LoadState(void) {
 		X.tcount = 0;
 	x6502_count_base = (int32_t)(timestamp * 48 + (uint32_t)X.count);
 	run_op_ts = timestamp - (uint32_t)X.tcount;
+	run_vectored = timestamp - 1;
 	x6502_sound_lag = timestamp - x6502_sound_ts_state;
 }
 
@@ -840,6 +867,7 @@ void X6502_RunSteps(int32_t cycles, int32_t (*step)(void), int32_t (*ahead)(void
 						_P |= I_FLAG;
 						_PC = RdMemAt(0, 0xFFFE);
 						_PC |= RdMemAt(0, 0xFFFF) << 8;
+						run_vectored = now;
 					}
 				}
 				_IRQlow &= ~(FCEU_IQTEMP);

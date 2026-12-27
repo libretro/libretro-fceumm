@@ -30,6 +30,7 @@ case 0x00:  /* BRK */
 			_PI|=I_FLAG;
 			_PC=RdMem(0xFFFE);
 			_PC|=RdMem(0xFFFF)<<8;
+			run_vectored=now;
 			break;
 
 case 0x40:  /* RTI */

@@ -361,6 +361,7 @@ static unsigned char code[CODE_SIZE];
 static unsigned pc;
 static int battery;
 static void (*own_code)(void); /* if set, what the image does after the writes */
+static unsigned nmi_vector, irq_vector; /* in place of the usual, if set */
 
 static void op(unsigned o, unsigned v)
 {
@@ -535,6 +536,13 @@ static int write_rom(const case_t *t)
       p[0x1FFC] = 0x00;
       p[0x1FFE] = 0x80;
       p[0x1FFB] = p[0x1FFD] = p[0x1FFF] = 0xFF;
+      if (nmi_vector)
+      {
+         p[0x1FFA] = (unsigned char)nmi_vector;
+         p[0x1FFB] = (unsigned char)(nmi_vector >> 8);
+         p[0x1FFE] = (unsigned char)irq_vector;
+         p[0x1FFF] = (unsigned char)(irq_vector >> 8);
+      }
    }
    for (bank = 0; bank < chr / CHR_BANK; bank++)
    {
@@ -1680,6 +1688,115 @@ static void ppu_bus_code(void)
    op_abs(0x4C, CODE + pc);
 }
 
+/* Handlers for both kinds, which put how they came to run in $41 and count BRKs in $42 */
+static void own_handlers(void)
+{
+   static const unsigned char nmi[] = {
+      0x85, 0x40, 0x68, 0x48, 0x85, 0x41,       /* sta; pla; pha; sta: the flags */
+      0xA5, 0x40, 0x40 };
+   static const unsigned char irq[] = { 0x38, 0xE6, 0x42, 0x40 };   /* sec; inc; rti */
+   op_abs(0x4C, CODE + pc + 3 + sizeof(nmi) + sizeof(irq));
+   nmi_vector = CODE + pc;
+   memcpy(code + pc, nmi, sizeof(nmi));
+   pc        += sizeof(nmi);
+   irq_vector = CODE + pc;
+   memcpy(code + pc, irq, sizeof(irq));
+   pc        += sizeof(irq);
+}
+
+/* BRK 40 times, each a cycle later against the blanking, from before its NMI to after */
+static void nmi_and_brk_code(void)
+{
+   unsigned loop, i;
+   own_handlers();
+   op(0x58, 0xEA);
+   op(0xA9, 0x00);
+   op(0x85, 0x43);
+   op(0x85, 0x41);
+   store(0x2000, 0x80);
+   op(0xA5, 0x41);                              /* until there is one */
+   op(0xF0, 0xFC);
+   wait_cycles(29781 - 70);
+   loop = CODE + pc;
+   op(0xA9, 0x00);
+   op(0x85, 0x41);
+   op(0x85, 0x42);
+   op(0x18, 0x00);                              /* clc; brk, which skips a byte */
+   for (i = 0; i < 20; i++)
+      code[pc++] = 0xEA;
+   op(0xA5, 0x42);                              /* as long, whether BRK got its handler */
+   op(0xD0, 0x0B);
+   for (i = 0; i < 9; i++)
+      code[pc++] = 0xEA;
+   op(0xA5, 0x42);
+   op(0xA6, 0x43);
+   op(0xA5, 0x41);
+   op(0x95, 0x50);
+   op(0xE6, 0x43);
+   /* three frames and a cycle in all, with the two NMIs that nothing meets */
+   wait_cycles(89342 + 1 - 186);
+   op(0xA5, 0x43);
+   op(0xC9, 40);
+   op(0xF0, 0x03);
+   op_abs(0x4C, loop);
+   store(0x2000, 0x00);
+   op_abs(0x4C, CODE + pc);
+}
+
+/* The interrupt of the frame counter during a branch to another page, a cycle earlier
+ * each time: the lower byte of where it came goes to $50 and on */
+static void branch_irq_code(void)
+{
+   static const unsigned char irq[] = {
+      0x85, 0x40, 0x68, 0x85, 0x44, 0x68,       /* sta; pla; sta; pla */
+      0xA6, 0x43, 0x95, 0x50, 0xE6, 0x43,       /* ldx; sta $50,x; inc */
+      0x48, 0xA5, 0x44, 0x48,                   /* pha; lda; pha */
+      0xAD, 0x15, 0x40, 0xA5, 0x40, 0x40 };
+   unsigned branch, i;
+   op_abs(0x4C, CODE + pc + 3 + sizeof(irq));
+   nmi_vector = irq_vector = CODE + pc;
+   memcpy(code + pc, irq, sizeof(irq));
+   pc        += sizeof(irq);
+   branch     = (CODE + pc) | 0xFF;
+   if (branch - (CODE + pc) < 16)
+      branch += 0x100;
+   branch    -= 5;
+   op_abs(0x4C, branch + 16);
+   pc         = branch - CODE;
+   op(0x18, 0x90);                              /* clc; bcc */
+   op(0x03, 0xEA);
+   op(0xEA, 0xEA);
+   for (i = 0; i < 9; i++)
+      code[pc++] = 0xEA;
+   code[pc++] = 0x60;
+   op(0xA9, 0x00);
+   op(0x85, 0x43);
+   op(0x58, 0xEA);
+   for (i = 0; i < 8; i++)
+   {
+      store(0x4014, 0x02);
+      store(0x4017, 0x40);
+      store(0x4017, 0x00);
+      wait_cycles(29818 + i);
+      op_abs(0x20, branch);
+   }
+   op_abs(0x4C, CODE + pc);
+}
+
+/* Turning the interrupts of samples off takes one that waits as well */
+static void sample_irq_code(void)
+{
+   store(0x4010, 0x8F);
+   store(0x4013, 0x00);
+   store(0x4015, 0x10);
+   wait_cycles(2000);
+   op_abs(0xAD, 0x4015);
+   op(0x85, 0x50);
+   store(0x4010, 0x0F);
+   op(0x58, 0xEA);
+   op_abs(0x4C, CODE + pc);
+}
+
 static void test_timing(void)
 {
 #define TIMING(name, mapper) \
@@ -1689,8 +1806,11 @@ static void test_timing(void)
    static const case_t cpu  = TIMING("4: what the CPU does to sprites and to A12", 4);
    static const case_t both = TIMING("0: samples are read during sprite DMA", 0);
    static const case_t bus  = TIMING("0: the bus of the PPU fades", 0);
+   static const case_t brk  = TIMING("0: an NMI during BRK", 0);
+   static const case_t page = TIMING("0: an IRQ during a branch to another page", 0);
+   static const case_t taken = TIMING("0: the IRQ of a sample is taken back", 0);
 #undef TIMING
-   unsigned i, first = 0, second = 0;
+   unsigned i, first = 0, second = 0, hit = 0, early = 0, later = 0;
    int ok;
 
    own_code = frame_flag_code;
@@ -1739,6 +1859,37 @@ static void test_timing(void)
    ok       = ok && ram(0x50) == 0xD5 && ram(0x51) == 0xFF && !ram(0x52) && ram(0x53) == 1;
    c.unload_game();
    check(ok, bus.name);
+
+   own_code = nmi_and_brk_code;
+   ok       = play(&brk);
+   for (i = 0; i < 130; i++)
+      c.run();
+   for (i = 0; i < 40; i++)
+   {
+      unsigned const flags = ram(0x50 + i);
+      hit    += (flags & 0x10) != 0;            /* those that BRK put on the stack */
+      early  += (flags & 0x15) == 0x04;         /* before the first opcode of its handler */
+      later  += (flags & 0x15) == 0x05;
+   }
+   ok         = ok && ram(0x43) == 40 && hit == 5 && !early && later == 9;
+   nmi_vector = irq_vector = 0;
+   c.unload_game();
+   check(ok, brk.name);
+
+   own_code = branch_irq_code;
+   ok       = play(&page);
+   for (i = 0; i < 12; i++)
+      c.run();
+   for (i = 0; i < 8; i++)                      /* it lasts four cycles */
+      ok = ok && (ram(0x50 + i) & 0xFF) == (i < 2 ? 0x01u : i < 6 ? 0x00u : 0xFBu);
+   nmi_vector = irq_vector = 0;
+   c.unload_game();
+   check(ok, page.name);
+
+   own_code = sample_irq_code;
+   ok       = play(&taken) && (ram(0x50) & 0x80) && !ram(IRQ_SEEN);
+   c.unload_game();
+   check(ok, taken.name);
    own_code = NULL;
 }
 
