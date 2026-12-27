@@ -150,14 +150,11 @@ uint8_t UPALRAM[0x03];/* for 0x4/0x8/0xC addresses in palette, the ones in
 #define MMC5SPRVRAMADR(V)   &MMC5SPRVPage[(V) >> 10][(V)]
 #define VRAMADR(V)          &VPage[(V) >> 10][(V)]
 
+/* The second set of banks is only for the background, and only with 8x16 sprites. */
 static uint8_t * MMC5BGVRAMADR(uint32_t V) {
-	if (!Sprite16) {
-		extern uint8_t mmc5ABMode;				/* A=0, B=1 */
-		if (mmc5ABMode == 0)
-			return MMC5SPRVRAMADR(V);
-		else
-			return &MMC5BGVPage[(V) >> 10][(V)];
-	} else return &MMC5BGVPage[(V) >> 10][(V)];
+	if (!Sprite16)
+		return MMC5SPRVRAMADR(V);
+	return &MMC5BGVPage[(V) >> 10][(V)];
 }
 
 /* Sprite 0 on the current line, until its hit is found (0x100: none). */
@@ -772,13 +769,18 @@ static void FASTAPASS(1) RefreshLine(int lastpixel) {
 			int tochange = MMC5HackSPMode & 0x1F;
 			tochange -= firsttile;
 
-			#define PPUT_MMC5SP
 			#define PPUT_MMC5CHR1
 			for (X1 = firsttile; X1 < lasttile; X1++) {
-				#include "pputile.h"
+				if ((tochange <= 0 && MMC5HackSPMode & 0x40) || (tochange > 0 && !(MMC5HackSPMode & 0x40))) {
+					#define PPUT_MMC5SP
+					#include "pputile.h"
+					#undef PPUT_MMC5SP
+				} else {
+					#include "pputile.h"
+				}
+				tochange--;
 			}
 			#undef PPUT_MMC5CHR1
-			#undef PPUT_MMC5SP
 		} else if (MMC5HackCHRMode == 1) {
 			#define PPUT_MMC5CHR1
 			for (X1 = firsttile; X1 < lasttile; X1++) {

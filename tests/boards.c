@@ -795,6 +795,77 @@ static void test_pictures(void)
    check(ok, planes.name);
 }
 
+/* Tile 3 is solid in the first pattern table, and all is blank in the second. With
+ * 'mode' in $5200 the MMC5 has a nametable of its own for some columns, of whose rows
+ * the first 16 have the tile; else that is everywhere, and the banks that are written
+ * last are those for the background with large sprites. */
+static void mmc5_picture_code(void)
+{
+   unsigned i, loop;
+   store(0x5101, 0x01);
+   store(0x5123, 0x00);
+   store(0x5127, 0x01);
+   for (i = 0; i < 2; i++)
+      fill(i * 0x1000, 0x100, 0);
+   fill(0x0030, 0x10, 0xFF);
+   store(0x5104, 0x02);
+   store(0x5105, 0x00);
+   for (i = 0; i < 4; i++)
+      fill(0x2000 + i * 0x100, 0x100, mode ? 0 : 3);
+   op(0xA2, 0x00);
+   loop = pc;
+   for (i = 0; i < 4; i++)
+   {
+      op(0xA9, i < 2 ? 3 : 0);
+      op_abs(0x9D, 0x5C00 + i * 0x100);
+   }
+   op(0xE8, 0xD0);
+   code[pc] = (unsigned char)(loop - pc - 1);
+   pc++;
+   ppu_addr(0x3F00);
+   for (i = 0; i < 16; i++)
+      store(0x2007, 0x0F + (i & 3) * 0x11);
+   if (!mode)
+      store(0x512B, 0x01);
+   store(0x5104, mode ? 0x01 : 0x00);
+   store(0x5200, mode);
+   store(0x5202, 0x00);
+   loop = CODE + pc;
+   op_abs(0x2C, 0x2002);
+   op(0x10, 0xFB);
+   store(0x5201, 120);
+   store(0x2000, 0x00);
+   store(0x2005, 0x00);
+   store(0x2005, 0x00);
+   store(0x2001, 0x0A);
+   op_abs(0x4C, loop);
+}
+
+static void test_mmc5(void)
+{
+#define MMC5(name) { name, 5, -1, 8, 0, { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 }
+   static const case_t split = MMC5("5: a split, with banks for each tile beside it");
+   static const case_t small = MMC5("5: one set of banks with small sprites");
+#undef MMC5
+   unsigned long first[6];
+   int ok;
+
+   own_code = mmc5_picture_code;
+   mode     = 0x80 | 13;                        /* spots 0 and 2 are left of it */
+   ok       = play(&split) && pixels[2] != pixels[3] && pixels[0] == pixels[3] && pixels[1] == pixels[3];
+   memcpy(first, pixels, sizeof(first));
+   c.unload_game();
+   mode    |= 0x40;
+   ok       = play(&split) && ok && pixels[3] == first[2] && pixels[2] == first[3] && pixels[1] == first[1];
+   c.unload_game();
+   check(ok, split.name);
+   mode     = 0;
+   ok       = play(&small) && pixels[0] == first[2] && pixels[3] == first[2];
+   c.unload_game();
+   check(ok, small.name);
+   own_code = NULL;
+}
+
 /* What is clocked into the EEPROM, a bit at a time; and after every clock what
  * it put out is stored at $0600. */
 static unsigned char lines[256];
@@ -1313,6 +1384,7 @@ int main(int argc, char **argv)
    }
    test_state();
    test_pictures();
+   test_mmc5();
    test_eeprom();
    test_speech();
    test_latch();

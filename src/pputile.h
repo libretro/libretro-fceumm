@@ -6,9 +6,12 @@ uint32_t vadr;
 	uint8_t zz;
 #else
 	uint8_t xs, ys;
-	xs = X1;
-	ys = ((scanline >> 3) + MMC5HackSPScroll) & 0x1F;
-	if (ys >= 0x1E) ys -= 0x1E;
+	unsigned line = scanline + MMC5HackSPScroll;
+	/* It can begin in the attributes, but isn't scrolled into them. */
+	if (MMC5HackSPScroll < 240 && line >= 240)
+		line -= 240;
+	xs = X1 & 0x1F;
+	ys = (line >> 3) & 0x1F;
 #endif
 
 if (X1 >= 2) {
@@ -62,7 +65,7 @@ pshift[1] <<= 8;
 
 #ifdef PPUT_MMC5SP
 	C = MMC5HackVROMPTR + vadr;
-	C += ((MMC5HackSPPage & 0x3f & MMC5HackVROMMask) << 12);
+	C += ((MMC5HackSPPage & MMC5HackVROMMask) << 12);
 #else
 	#ifdef PPUT_MMC5CHR1
 		C = MMC5HackVROMPTR;

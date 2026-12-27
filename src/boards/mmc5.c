@@ -336,8 +336,8 @@ static DECLFW(Mapper5_write) {
 			break;
 		case 0x5130: MMC50x5130 = V; break;
 		case 0x5200: MMC5HackSPMode = V; break;
-		case 0x5201: MMC5HackSPScroll = (V >> 3) & 0x1F; break;
-		case 0x5202: MMC5HackSPPage = V & 0x3F; break;
+		case 0x5201: MMC5HackSPScroll = V; break;
+		case 0x5202: MMC5HackSPPage = V; break;
 		case 0x5203: X6502_IRQEnd(FCEU_IQEXT); IRQScanline = V; break;
 		case 0x5204: X6502_IRQEnd(FCEU_IQEXT); IRQEnable = V & 0x80; break;
 		case 0x5205: mul[0] = V; break;
@@ -834,7 +834,7 @@ static void GenMMC5_Init(CartInfo *info, int wsize, int battery) {
 
 	AddExState(ExRAM, 1024, 0, "ERAM");
 	AddExState(&MMC5HackSPMode, 1, 0, "SPLM");
-	AddExState(&MMC5HackSPScroll, 1, 0, "SPLS");
+	AddExState(&MMC5HackSPScroll, 1, 0, "SPLV"); /* in lines; SPLS had it in tiles */
 	AddExState(&MMC5HackSPPage, 1, 0, "SPLP");
 	AddExState(&MMC50x5130, 1, 0, "5130");
 	AddExState(MMC5_StateRegs, ~0, 0, 0);
