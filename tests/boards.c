@@ -235,6 +235,13 @@ static const case_t saved = { "114: a state has both registers", 114, 0, 16, 64,
 static const case_t other = { "", 114, 0, 16, 64, { { 0x6001, 0 } },
    { X, X, X, X }, { X, X, X, X, X, X, X, X } };
 
+/* An UNROM-512, then a mode that has no mapper */
+static const case_t saved468 = { "468: a state has the mapper from before", 468, 0, 32, 0,
+   { { 0x5701, 0 }, { 0x5700, 0xB0 }, { 0x8000, 2 }, { 0x5700, 0x30 } },
+   { 4, 5, 0x3E, 0x3F }, { X, X, X, X, X, X, X, X } };
+static const case_t other468 = { "", 468, 0, 32, 0, { { 0x6001, 0 } },
+   { X, X, X, X }, { X, X, X, X, X, X, X, X } };
+
 /* $E001 with a latch of 0 */
 static const case_t mmc3a = { "", 12, 0, 16, 32,
    { { 0xC000, 0 }, { 0xC001, 0 }, { 0xE001, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X } };
@@ -667,16 +674,16 @@ static int as_expected(const case_t *t)
    return ok;
 }
 
-static void test_state(void)
+static void test_state(const case_t *had, const case_t *next)
 {
    size_t size;
    void *state;
    int i;
    int ok = 0;
 
-   if (!play(&saved))
+   if (!play(had))
    {
-      check(0, saved.name);
+      check(0, had->name);
       return;
    }
    size  = c.serialize_size();
@@ -684,14 +691,14 @@ static void test_state(void)
    if (state && c.serialize(state, size))
    {
       c.unload_game();
-      ok = play(&other) && c.unserialize(state, size);
+      ok = play(next) && c.unserialize(state, size);
       for (i = 0; i < 3; i++)
          c.run();
-      ok = ok && as_expected(&saved);
+      ok = ok && as_expected(had);
    }
    free(state);
    c.unload_game();
-   check(ok, saved.name);
+   check(ok, had->name);
 }
 
 static void fill(unsigned addr, unsigned count, unsigned data)
@@ -1454,7 +1461,8 @@ int main(int argc, char **argv)
       if (ok)
          c.unload_game();
    }
-   test_state();
+   test_state(&saved, &other);
+   test_state(&saved468, &other468);
    test_pictures();
    test_mmc5();
    test_eeprom();

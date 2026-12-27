@@ -34,6 +34,7 @@
 static uint8_t submapper;
 static uint8_t reg[4]; /* Supervisor registers */
 static uint8_t Custom_reg[4]; /* Registers for custom mappers */
+static uint8_t modeReg; /* reg[0] when it last chose a mapper; other values keep that one's banks */
 static uint8_t eeprom[16], eep_clock, state, command, output; /* Serial EEPROM */
 
 static void (*mapperSync)(int) = NULL;
@@ -42,6 +43,7 @@ static void applyMode (uint8_t);
 static SFORMAT stateRegs[] = {
 	{ &reg,         4, "REGS" },
 	{ &Custom_reg,  4, "CURG" },
+	{ &modeReg,     1, "MODE" },
 	{ eeprom,      16, "EEPR" },
 	{ &eep_clock,   1, "EEP0" },
 	{ &state,       1, "EEP1" },
@@ -496,8 +498,10 @@ static void applyMode (uint8_t clear) {
 			FME7_activate(clear, sync);
 			break;
 		default:
-			break;
+			sync();
+			return;
 	}
+	modeReg = reg[0];
 }
 
 static void power () {
@@ -513,7 +517,13 @@ static void power () {
 
 
 static void stateRestore (int version) {
+	uint8_t current = reg[0];
+	reg[0] = modeReg;
 	applyMode(0);
+	if (current != reg[0]) {
+		reg[0] = current;
+		applyMode(0);
+	}
 }
 
 void Mapper468_Init (CartInfo *info) {
