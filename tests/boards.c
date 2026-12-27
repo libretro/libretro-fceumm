@@ -1555,6 +1555,44 @@ static void frame_flag_code(void)
    op_abs(0x4C, CODE + pc);
 }
 
+/* Waits until a read sees the flag of the blanking just as it is set, then reads it
+ * twice near its start, a pixel later each frame */
+static void blank_start_code(void)
+{
+   unsigned loop, i;
+   store(0x2000, 0x00);
+   store(0x2001, 0x00);
+   loop = pc;
+   op_abs(0x2C, 0x2002);
+   op(0x10, 0xFB);
+   wait_cycles(29771);
+   op_abs(0x2C, 0x2002);
+   op(0x30, 0x02);
+   op(0xEA, 0xEA);
+   while ((CODE + pc) % 0x100 > 0xD0)
+      code[pc++] = 0xEA;
+   for (i = 0; i < 12; i++)
+      code[pc++] = 0xEA;
+   loop = pc;
+   for (i = 0; i < 8; i++)
+      code[pc++] = 0xEA;
+   op_abs(0x2C, 0x2002);
+   op_abs(0x2C, 0x2002);
+   op(0x10, 0x00);
+   code[pc - 1] = (unsigned char)(loop - pc);
+   wait_cycles(29781 - 8);
+   for (i = 0; i < 9; i++)
+   {
+      op_abs(0xAD, 0x2002);
+      op_abs(0xAE, 0x2002);
+      op(0x85, 0x50 + i);
+      op(0x86, 0x60 + i);
+      if (i < 8)
+         wait_cycles(29781 - 14);
+   }
+   op_abs(0x4C, CODE + pc);
+}
+
 /* Reads sprite memory after writes from an address other than 0; an MMC3 counts when
  * $2006 lets A12 go up; and some opcodes nobody was to use */
 static void cpu_ppu_code(void)
@@ -1598,6 +1636,7 @@ static void test_timing(void)
 #define TIMING(name, mapper) \
    { name, mapper, -1, 2, 1, { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 }
    static const case_t flag = TIMING("0: the frame counter sets its flag for three cycles", 0);
+   static const case_t blank = TIMING("0: a read that keeps the flag of the blanking off", 0);
    static const case_t cpu  = TIMING("4: what the CPU does to sprites and to A12", 4);
 #undef TIMING
    unsigned i, first = 0, second = 0;
@@ -1614,6 +1653,19 @@ static void test_timing(void)
    }
    c.unload_game();
    check(ok && first == 0x0F && second == 0xFC, flag.name);
+
+   own_code = blank_start_code;
+   ok       = play(&blank);
+   for (i = 0; i < 1200; i++)
+      c.run();
+   for (first = second = i = 0; i < 9; i++)
+   {
+      first  = first  << 1 | ram(0x50 + i) >> 7;
+      second = second << 1 | ram(0x60 + i) >> 7;
+   }
+   c.unload_game();
+   /* one frame has it in neither read */
+   check(ok && first == 0x00F && second == 0x1E0, blank.name);
 
    own_code = cpu_ppu_code;
    ok       = play(&cpu);

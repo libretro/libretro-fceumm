@@ -168,8 +168,21 @@ static uint8_t sphitdata;
 #define PPU_READ_NEEDS_LINE \
 	(sphitx != 0x100 || PPU_hook || MMC5Hack || InputScanlineHook)
 
+/* The flag of the blanking changes at the end of a run of the CPU: which of these it
+ * does then, so that an access just before can be told. */
+enum { VBL_KEPT, VBL_SET, VBL_CLEARED };
+static uint8_t vbl_next;
+static uint8_t vbl_missed;	/* read a dot before it was to be set, which stops it */
+
+/* Accesses are in the last cycle of an opcode, mostly of 4. */
+#define A_DOT_BEFORE_VBL_CHANGES() \
+	((int32_t)((timestamp - 4) * 48 - (uint32_t)x6502_count_base) >= (PAL ? -15 : -16))
+
 static DECLFR(A2002) {
 	uint8_t ret;
+
+	if (vbl_next == VBL_SET && A_DOT_BEFORE_VBL_CHANGES())
+		vbl_missed = 1;
 
 	if (PPU_READ_NEEDS_LINE)
 		FCEUPPU_LineUpdate();
@@ -271,7 +284,8 @@ static DECLFW(B2000) {
 	FCEUPPU_LineUpdate();
 	PPUGenLatch = V;
 
-	if (!(PPU[0] & 0x80) && (V & 0x80) && (PPU_status & 0x80))
+	if (!(PPU[0] & 0x80) && (V & 0x80) && (PPU_status & 0x80) &&
+			!(vbl_next == VBL_CLEARED && A_DOT_BEFORE_VBL_CHANGES()))
 		TriggerNMI2();
 
 	PPU[0] = V;
@@ -1612,8 +1626,14 @@ int FCEUPPU_Loop(int skip) {
 		X6502_Run(scanlines_per_frame * (256 + 85));
 		ppudead--;
 	} else {
+		int nmi;
+
+		vbl_next = VBL_SET;
+		vbl_missed = 0;
 		X6502_Run(256 + 85);
-		PPU_status |= 0x80;
+		vbl_next = VBL_KEPT;
+		if (!vbl_missed)
+			PPU_status |= 0x80;
 
 		/* Not sure if this is correct.  According to Matt Conte and my own tests, it is.
 		 * Timing is probably off, though.
@@ -1622,15 +1642,19 @@ int FCEUPPU_Loop(int skip) {
 		if (ScreenON || SpriteON)
 			PPU[3] = 0;
 
+		/* If the flag is read or NMIs are turned off by then there is none. */
+		X6502_Run(2);
+		nmi = VBlankON && (PPU_status & 0x80);
+
 		/* I need to figure out the true nature and length of this delay. */
 		X6502_Run(12);
 		if (GameInfo->type == GIT_NSF)
 			DoNSFFrame();
-		else {
-			if (VBlankON)
-				TriggerNMI();
-		}
-		X6502_Run((scanlines_per_frame - 242) * (256 + 85) - 12);
+		else if (nmi)
+			TriggerNMI();
+		if (!(overclock_enabled && vblankscanlines))
+			vbl_next = VBL_CLEARED;
+		X6502_Run((scanlines_per_frame - 242) * (256 + 85) - 14);
 		if (overclock_enabled && vblankscanlines) {
 			if (!DMC_7bit || !skip_7bit_overclocking) {
 				overclocked = 1;
@@ -1638,6 +1662,7 @@ int FCEUPPU_Loop(int skip) {
 				overclocked = 0;
 			}
 		}
+		vbl_next = VBL_KEPT;
 		PPU_status &= 0x1f;
 		X6502_Run(256);
 
@@ -1675,7 +1700,8 @@ int FCEUPPU_Loop(int skip) {
 			ResetRL(XBuf);
 
 			/* a dot less in every other frame, if anything is shown */
-			X6502_Run(16 - (kook && !PAL && (ScreenON || SpriteON)));
+			X6502_Run(12);
+			X6502_Run(4 - (kook && !PAL && (ScreenON || SpriteON)));
 			kook ^= 1;
 		}
 		if (GameInfo->type == GIT_NSF)
