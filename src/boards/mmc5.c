@@ -22,7 +22,7 @@
 
 #include "mapinc.h"
 
-static void (*sfun)(int P);
+static void (*sfun)(int P, uint32_t ts);
 static void (*psfun)(void);
 
 void MMC5RunSound(int Count);
@@ -349,6 +349,7 @@ static uint8_t PCMControl;	/* $5010 */
 static uint8_t PCMTripped;	/* the last sample was 0, and $5010 wasn't read since */
 
 static void MMC5_PCMSample(uint8_t V);
+static uint8_t MMC5_SquareStatus(void);
 
 static void MMC5_PCMIRQ(void) {
 	if (PCMTripped && (PCMControl & 0x80))
@@ -392,6 +393,8 @@ static DECLFR(MMC5_read) {
 		MMC5_PCMIRQ();
 		return x;
 		}
+	case 0x5015:
+		return MMC5_SquareStatus();
 	case 0x5204: {
 		uint8_t x;
 		X6502_IRQEnd(FCEU_IQEXT);
@@ -486,8 +489,12 @@ typedef struct {
 	uint16_t wl[2];
 	uint8_t env[2];
 	uint8_t enable;
-	uint8_t running;
 	uint8_t raw;
+	uint8_t length[2];
+	uint8_t envelope[2];
+	uint8_t envdelay[2];
+	uint8_t restart[2];	/* the envelope, at the next step */
+	int32_t step;		/* cycles from the start of the frame until lengths and envelopes step */
 	int32_t dcount[2];
 	int32_t BC[3];
 	int32_t vcount[2];
@@ -501,7 +508,11 @@ static SFORMAT MMC5_SoundRegs[] = {
 	{ &MMC5Sound.env[0], 1, "SEV1" },
 	{ &MMC5Sound.env[1], 1, "SEV2" },
 	{ &MMC5Sound.enable, 1, "SDEN" },
-	{ &MMC5Sound.running, 1, "SDRU" },
+	{ MMC5Sound.length, 2, "SDLN" },
+	{ MMC5Sound.envelope, 2, "SDEV" },
+	{ MMC5Sound.envdelay, 2, "SDED" },
+	{ MMC5Sound.restart, 2, "SDRS" },
+	{ &MMC5Sound.step, 4 | FCEUSTATE_RLSB, "SDST" },
 	{ &MMC5Sound.raw, 1, "SDRW" },
 	{ &PCMControl, 1, "SDRC" },
 	{ &PCMTripped, 1, "SDTR" },
@@ -518,14 +529,23 @@ static SFORMAT MMC5_SoundRegs[] = {
 	{ 0 }
 };
 
+/* The squares have no sweep, and lengths go as fast as envelopes, at 240 Hz whatever
+ * $4017 has. */
+#define MMC5_STEP (PAL ? 6927 : 7457)
+
 static void MMC5_SoundRestore(int version) {
 	int x;
 	for (x = 0; x < 2; x++) {
 		MMC5Sound.wl[x] &= 0x7FF;
 		/* Low quality counts in finer steps. */
+		MMC5Sound.dcount[x] &= 7;
 		if (MMC5Sound.vcount[x] < 0 || (FSettings.soundq >= 1 && MMC5Sound.vcount[x] > (2048 << 1)))
 			MMC5Sound.vcount[x] = 0;
 	}
+	if (MMC5Sound.step < 0 || MMC5Sound.step > MMC5_STEP)
+		MMC5Sound.step = MMC5_STEP;
+	GameExpSound.Fill = MMC5RunSound;
+	GameExpSound.HiFill = MMC5RunSoundHQ;
 }
 
 static void MMC5_StateRestore(int version) {
@@ -571,7 +591,55 @@ static void MMC5_PCMSample(uint8_t V) {
 	MMC5_PCMIRQ();
 }
 
+static void StepSquare(int P) {
+	uint8_t period = MMC5Sound.env[P] & 0x0F;
+	uint8_t loops = MMC5Sound.env[P] & 0x20;
+	if (MMC5Sound.restart[P]) {
+		MMC5Sound.restart[P] = 0;
+		MMC5Sound.envelope[P] = 15;
+		MMC5Sound.envdelay[P] = period;
+	} else if (MMC5Sound.envdelay[P])
+		MMC5Sound.envdelay[P]--;
+	else {
+		MMC5Sound.envdelay[P] = period;
+		if (MMC5Sound.envelope[P])
+			MMC5Sound.envelope[P]--;
+		else if (loops)
+			MMC5Sound.envelope[P] = 15;
+	}
+	if (MMC5Sound.length[P] && !loops)
+		MMC5Sound.length[P]--;
+}
+
+/* Up to now */
+static void RunSquares(void) {
+	while (MMC5Sound.step <= (int32_t)sound_timestamp) {
+		if (sfun) {
+			sfun(0, MMC5Sound.step + soundtsoffs);
+			sfun(1, MMC5Sound.step + soundtsoffs);
+		}
+		StepSquare(0);
+		StepSquare(1);
+		MMC5Sound.step += MMC5_STEP;
+	}
+	if (sfun) {
+		sfun(0, SOUNDTS);
+		sfun(1, SOUNDTS);
+	}
+}
+
+static uint8_t MMC5_SquareStatus(void) {
+	RunSquares();
+	return (MMC5Sound.length[0] != 0) | ((MMC5Sound.length[1] != 0) << 1);
+}
+
 static DECLFW(Mapper5_SW) {
+	static const uint8_t lengths[0x20] = {
+		0x0A, 0xFE, 0x14, 0x02, 0x28, 0x04, 0x50, 0x06,
+		0xA0, 0x08, 0x3C, 0x0A, 0x0E, 0x0C, 0x1A, 0x0E,
+		0x0C, 0x10, 0x18, 0x12, 0x30, 0x14, 0x60, 0x16,
+		0xC0, 0x18, 0x48, 0x1A, 0x10, 0x1C, 0x20, 0x1E
+	};
 	A &= 0x1F;
 
 	GameExpSound.Fill = MMC5RunSound;
@@ -590,47 +658,56 @@ static DECLFW(Mapper5_SW) {
 
 	case 0x0:
 	case 0x4:
-		if (sfun) sfun(A >> 2);
+		RunSquares();
 		MMC5Sound.env[A >> 2] = V;
 		break;
 	case 0x2:
 	case 0x6:
-		if (sfun) sfun(A >> 2);
+		RunSquares();
 		MMC5Sound.wl[A >> 2] &= ~0x00FF;
 		MMC5Sound.wl[A >> 2] |= V & 0xFF;
 		break;
 	case 0x3:
 	case 0x7:
+		RunSquares();
 		MMC5Sound.wl[A >> 2] &= ~0x0700;
 		MMC5Sound.wl[A >> 2] |= (V & 0x07) << 8;
-		MMC5Sound.running |= 1 << (A >> 2);
+		if (MMC5Sound.enable & (1 << (A >> 2)))
+			MMC5Sound.length[A >> 2] = lengths[V >> 3];
+		MMC5Sound.restart[A >> 2] = 1;
+		MMC5Sound.dcount[A >> 2] = 7;
 		break;
 	case 0x15:
-		if (sfun) {
-			sfun(0);
-			sfun(1);
-		}
-		MMC5Sound.running &= V;
+		RunSquares();
 		MMC5Sound.enable = V;
+		if (!(V & 1))
+			MMC5Sound.length[0] = 0;
+		if (!(V & 2))
+			MMC5Sound.length[1] = 0;
 		break;
 	}
 }
 
-static void Do5SQ(int P) {
+static int SquareVolume(int P) {
+	return (MMC5Sound.env[P] & 0x10) ? MMC5Sound.env[P] & 0xF : MMC5Sound.envelope[P];
+}
+
+/* Up to ts, which is as SOUNDTS */
+static void Do5SQ(int P, uint32_t ts) {
 	static int tal[4] = { 1, 2, 4, 6 };
 	int32_t V, amp, rthresh, wl;
 	int32_t start, end;
 
 	start = MMC5Sound.BC[P];
-	end = (SOUNDTS << 16) / soundtsinc;
+	end = (ts << 16) / soundtsinc;
 	if (end <= start) return;
 	MMC5Sound.BC[P] = end;
 
 	wl = MMC5Sound.wl[P] + 1;
-	amp = GetExpOutput(SND_MMC5, (MMC5Sound.env[P] & 0xF) << 4);
+	amp = GetExpOutput(SND_MMC5, SquareVolume(P) << 4);
 	rthresh = tal[(MMC5Sound.env[P] & 0xC0) >> 6];
 
-	if (wl >= 8 && (MMC5Sound.running & (P + 1))) {
+	if (wl >= 8 && MMC5Sound.length[P]) {
 		int dc, vc;
 
 		wl <<= 18;
@@ -651,23 +728,23 @@ static void Do5SQ(int P) {
 	}
 }
 
-static void Do5SQHQ(int P) {
+static void Do5SQHQ(int P, uint32_t ts) {
 	static int tal[4] = { 1, 2, 4, 6 };
 	uint32_t V;
 	int32_t amp, rthresh, wl;
 
 	wl = MMC5Sound.wl[P] + 1;
-	amp = GetExpOutput(SND_MMC5, ((MMC5Sound.env[P] & 0xF) << 8));
+	amp = GetExpOutput(SND_MMC5, SquareVolume(P) << 8);
 	rthresh = tal[(MMC5Sound.env[P] & 0xC0) >> 6];
 
-	if (wl >= 8 && (MMC5Sound.running & (P + 1))) {
+	if (wl >= 8 && MMC5Sound.length[P]) {
 		int dc, vc;
 
 		wl <<= 1;
 
 		dc = MMC5Sound.dcount[P];
 		vc = MMC5Sound.vcount[P];
-		for (V = MMC5Sound.BC[P]; V < SOUNDTS; V++) {
+		for (V = MMC5Sound.BC[P]; V < ts; V++) {
 			if (dc < rthresh)
 				WaveHi[V] += amp;
 			vc--;
@@ -679,13 +756,13 @@ static void Do5SQHQ(int P) {
 		MMC5Sound.dcount[P] = dc;
 		MMC5Sound.vcount[P] = vc;
 	}
-	MMC5Sound.BC[P] = SOUNDTS;
+	MMC5Sound.BC[P] = ts;
 }
 
 void MMC5RunSoundHQ(void) {
-	Do5SQHQ(0);
-	Do5SQHQ(1);
+	RunSquares();
 	Do5PCMHQ();
+	MMC5Sound.step -= sound_timestamp;
 }
 
 static void MMC5HiSync(int32_t ts) {
@@ -696,9 +773,9 @@ static void MMC5HiSync(int32_t ts) {
 
 void MMC5RunSound(int Count) {
 	int x;
-	Do5SQ(0);
-	Do5SQ(1);
+	RunSquares();
 	Do5PCM();
+	MMC5Sound.step -= sound_timestamp;
 	for (x = 0; x < 3; x++)
 		MMC5Sound.BC[x] = Count;
 }
@@ -740,6 +817,7 @@ void NSFMMC5_Init(void) {
 	SetReadHandler(0x5c00, 0x5fef, MMC5_ExRAMRd);
 	MMC5HackCHRMode = 2;
 	SetWriteHandler(0x5000, 0x5015, Mapper5_SW);
+	SetReadHandler(0x5010, 0x5015, MMC5_read);
 	SetWriteHandler(0x5205, 0x5206, Mapper5_write);
 	SetReadHandler(0x5205, 0x5206, MMC5_read);
 }

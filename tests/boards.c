@@ -894,13 +894,33 @@ static void mmc5_sample_code(void)
    op_abs(0x4C, loop);
 }
 
+/* The first square, which sounds for 6 steps of 240 Hz if 'mode' is 0; else for good,
+ * and with 2 it fades again and again. $41 has if it sounds. */
+static void mmc5_square_code(void)
+{
+   unsigned loop;
+   store(0x5015, 0x01);
+   store(0x5000, mode == 2 ? 0xAF : mode ? 0xBF : 0x9F);
+   store(0x5002, 0xFD);
+   store(0x5003, 0x38);
+   loop = CODE + pc;
+   op_abs(0xAD, 0x5015);
+   op(0x85, 0x41);
+   op_abs(0x4C, loop);
+}
+
 static void test_mmc5(void)
 {
 #define MMC5(name) { name, 5, -1, 8, 0, { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 }
    static const case_t split = MMC5("5: a split, with banks for each tile beside it");
    static const case_t small = MMC5("5: one set of banks with small sprites");
    static const case_t samples = MMC5("5: samples from what is read");
+   static const case_t squares = MMC5("5: its squares end and fade");
+   static const case_t fading  = MMC5("5: which go on in a state");
 #undef MMC5
+   int swing[3];
+   size_t size;
+   void *state;
    unsigned long first[6];
    unsigned i, k;
    int ok;
@@ -942,6 +962,52 @@ static void test_mmc5(void)
       c.unload_game();
    }
    check(ok, samples.name);
+
+   own_code = mmc5_square_code;
+   ok       = 1;
+   for (mode = 0; mode < 3; mode++)
+   {
+      ok = play(&squares) && ok;
+      for (i = 0; i < 3; i++)                   /* it fades in 64 frames */
+      {
+         for (k = 0; k < 20; k++)
+         {
+            if (k == 16)
+               quietest = loudest = 0;
+            c.run();
+         }
+         swing[i] = loudest - quietest;
+      }
+      ok = ok && ram(0x41) == (mode != 0) && (swing[0] > 0x100) == (mode != 0)
+            && (mode != 1 || swing[2] * 10 > swing[0] * 9) && (mode != 2 || (swing[1] * 3 < swing[0] * 2 && swing[2] > swing[0]));
+      if (mode < 2)
+         c.unload_game();
+   }
+   check(ok, squares.name);
+   size  = c.serialize_size();
+   state = malloc(size);
+   ok    = state && c.serialize(state, size);
+   for (k = 0; k < 10; k++)
+   {
+      if (k == 6)
+         quietest = loudest = 0;
+      c.run();
+   }
+   swing[0] = loudest - quietest;
+   c.unload_game();
+   own_code = mmc5_picture_code;                /* never writes to the squares */
+   mode     = 0;
+   ok       = ok && play(&small) && c.unserialize(state, size);
+   for (k = 0; k < 10; k++)
+   {
+      if (k == 6)
+         quietest = loudest = 0;
+      c.run();
+   }
+   swing[1] = loudest - quietest;
+   c.unload_game();
+   free(state);
+   check(ok && swing[0] > 0x40 && abs(swing[1] - swing[0]) * 8 < swing[0], fading.name);
    own_code = NULL;
 }
 
