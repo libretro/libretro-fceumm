@@ -244,9 +244,29 @@ static int FASTAPASS(2) CheckFreq(uint32_t cf, uint8_t sr) {
 	return(1);
 }
 
-static void SQReload(int x, uint8_t V) {
-	if (EnabledChannels & (1 << x))
+/* What the frame counter does up to the cycle that writes, which includes what a read
+ * there would only see in the next one. The counts are still those at the start of the
+ * opcode. A length that is counted in the same cycle can't be loaded: if so, returns 1. */
+static int FrameSoundBefore(int x) {
+	int32_t now = (FCEU_SoundCycles + X6502_OpCycles() + 1) * 48;
+	int32_t length;
+
+	while (fhcnt < now)
+		FrameSoundUpdate();
+	if (fhcnt > now)
+		return 0;
+	length = lengthcount[x];
+	FrameSoundUpdate();
+	return length != lengthcount[x];
+}
+
+static void LoadLength(int x, uint8_t V, int counted) {
+	if ((EnabledChannels & (1 << x)) && !counted)
 		lengthcount[x] = lengthtable[(V >> 3) & 0x1f];
+}
+
+static void SQReload(int x, uint8_t V, int counted) {
+	LoadLength(x, V, counted);
 
 	curfreq[x] = (curfreq[x] & 0xff) | ((V & 7) << 8);
 	RectDutyCount[x] = 7;
@@ -254,7 +274,11 @@ static void SQReload(int x, uint8_t V) {
 }
 
 static DECLFW(Write_PSG) {
+	int counted = 0;
+
 	A &= 0x1F;
+	if (A < 0x10)
+		counted = FrameSoundBefore(A >> 2);
 	switch (A) {
 	case 0x0:
 		DoSQ1();
@@ -275,7 +299,7 @@ static DECLFW(Write_PSG) {
 		break;
 	case 0x3:
 		DoSQ1();
-		SQReload(0, V);
+		SQReload(0, V, counted);
 		break;
 	case 0x4:
 		DoSQ2();
@@ -296,15 +320,14 @@ static DECLFW(Write_PSG) {
 		break;
 	case 0x7:
 		DoSQ2();
-		SQReload(1, V);
+		SQReload(1, V, counted);
 		break;
 	case 0xa:
 		DoTriangle();
 		break;
 	case 0xb:
 		DoTriangle();
-		if (EnabledChannels & 0x4)
-			lengthcount[2] = lengthtable[(V >> 3) & 0x1f];
+		LoadLength(2, V, counted);
 		TriMode = 1;	/* Load mode */
 		break;
 	case 0xC:
@@ -317,8 +340,7 @@ static DECLFW(Write_PSG) {
 		break;
 	case 0xF:
 		DoNoise();
-		if (EnabledChannels & 0x8)
-			lengthcount[3] = lengthtable[(V >> 3) & 0x1f];
+		LoadLength(3, V, counted);
 		EnvUnits[2].reloaddec = 1;
 		break;
 	case 0x10:

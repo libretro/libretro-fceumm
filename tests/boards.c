@@ -2089,6 +2089,37 @@ static void sprite_flags_code(void)
    op_abs(0x4C, CODE + pc);
 }
 
+/* The length counter is loaded with 2 where it counts from 6, a cycle later each time;
+ * how many are left then goes to $50 on. The sprite DMA makes it an even cycle. */
+static void length_load_code(void)
+{
+   unsigned i, loop;
+   store(0x4000, 0x10);
+   store(0x4015, 0x01);
+   for (i = 0; i < 8; i++)
+   {
+      store(0x4014, 0x02);
+      store(0x4003, 0x38);
+      store(0x4017, 0x40);
+      wait_cycles(14905 + i);
+      store(0x4003, 0x18);
+      op(0xA2, 0x00);
+      loop = CODE + pc;
+      code[pc++] = 0xE8;                        /* inx; count; is it 0? */
+      store(0x4017, 0xC0);
+      op(0xA5, 0x00);
+      op(0xA5, 0x00);
+      op_abs(0xAD, 0x4015);
+      op(0x29, 0x01);
+      op(0xF0, 0x03);
+      op_abs(0x4C, loop);
+      op(0x86, 0x50 + i);
+   }
+   op(0xA9, 0x01);
+   op(0x85, 0x58);
+   op_abs(0x4C, CODE + pc);
+}
+
 static void test_timing(void)
 {
 #define REVISION(name, sub) \
@@ -2130,6 +2161,8 @@ static void test_timing(void)
    static const case_t left  = { "0: sprite 0 doesn't hit where it's clipped", 0, -1, 2, 0,
       { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
    static const case_t below = { "0: sprite 0 below the picture hits nothing", 0, -1, 2, 0,
+      { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+   static const case_t load  = { "0: a length isn't loaded where it counts", 0, -1, 2, 1,
       { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
    unsigned hits[2], over = 0;
    static const case_t miss  = { "0: sprite 0 misses what is below it", 0, -1, 2, 0,
@@ -2278,6 +2311,15 @@ static void test_timing(void)
    ok          = play(&below) && !(ram(0x60) & 0x40) && !(ram(0x61) & 0x40);
    c.unload_game();
    check(ok, below.name);
+
+   own_code = length_load_code;
+   ok       = play(&load);
+   for (i = 0; i < 12; i++)
+      c.run();
+   for (first = i = 0; i < 8; i++)
+      first = first * 10 + ram(0x50 + i);
+   c.unload_game();
+   check(ok && first == 11115222, load.name);
 
    own_code = mmc3_revision_code;
    for (i = 0; i < 4; i++)
