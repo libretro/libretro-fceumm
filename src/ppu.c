@@ -166,7 +166,7 @@ static uint8_t sphitdata;
  * land, or when a mapper or input hook watches the rendering as it goes.
  * Otherwise the next register access or the end of the line renders it. */
 #define PPU_READ_NEEDS_LINE \
-	(sphitx != 0x100 || PPU_hook || MMC5Hack || InputScanlineHook)
+	((sphitx < PIXELS_SEEN && !(PPU_status & 0x40)) || PPU_hook || MMC5Hack || InputScanlineHook)
 
 /* The flag of the blanking changes at the end of a run of the CPU: which of these it
  * does then, so that an access just before can be told. */
@@ -200,6 +200,20 @@ static void AgeBus(void) {
 	bus_refreshed = 0;
 }
 
+#define GETLASTPIXEL    ((int)(PAL ? ((timestamp * 48 - linestartts) / 15) : ((timestamp * 48 - linestartts) >> 4)))
+/* As the CPU reads it before its cycle ends. */
+#define READ_DOT        (GETLASTPIXEL - READ_LEAD)
+#define READ_LEAD       26
+
+/* Those that can have set the flag of the sprite 0 hit by then. */
+#define PIXELS_SEEN     (READ_DOT - 1)
+
+static int linestartts;
+
+#define OVERFLOW_FIRST  130
+#define NO_OVERFLOW     0x400
+static int OverflowDot(int line);
+
 static DECLFR(A2002) {
 	uint8_t ret;
 
@@ -208,6 +222,9 @@ static DECLFR(A2002) {
 
 	if (PPU_READ_NEEDS_LINE)
 		FCEUPPU_LineUpdate();
+	if (scanline < 240 && !(PPU_status & 0x20) && (ScreenON || SpriteON)
+		&& READ_DOT >= OVERFLOW_FIRST && READ_DOT >= OverflowDot(scanline))
+		PPU_status |= 0x20;
 	ret = PPU_status;
 	ret |= PPUGenLatch & 0x1F;
 
@@ -226,10 +243,6 @@ static DECLFR(A200x) {
 		FCEUPPU_LineUpdate();
 	return PPUGenLatch;
 }
-
-#define GETLASTPIXEL    (PAL ? ((timestamp * 48 - linestartts) / 15) : ((timestamp * 48 - linestartts) >> 4))
-
-static int linestartts;
 
 /* What $2004 reads while a line is drawn: where the PPU is looking for the sprites
  * of the next one, which it copies out of OAM eight at a time and then fetches the
@@ -281,7 +294,7 @@ static uint8_t SpritesBus(const uint8_t *oam, int line, int height, int dot) {
 static DECLFR(A2004) {
 	if (scanline < 240 && (ScreenON || SpriteON)) {
 		int line = scanline;
-		int dot  = GETLASTPIXEL - 30;	/* as the CPU reads it before its cycle ends */
+		int dot  = READ_DOT;
 
 		if (dot < 0) {	/* the line before it hasn't ended */
 			dot += 341;
@@ -537,18 +550,26 @@ static void EndRL(void) {
 	RefreshLine(272);
 	if (tofix)
 		Fixit1();
-	CheckSpriteHit(272);
+	CheckSpriteHit(256);
 	Pline = 0;
 }
 
-static void CheckSpriteHit(int p) {
-	int l = p - 16;
-	int x;
+/* Of the first count pixels of the line. */
+static void CheckSpriteHit(int count) {
+	int x, end;
 
 	if (sphitx == 0x100) return;
 
-	for (x = sphitx; x < (sphitx + 8) && x < l; x++) {
-		if ((sphitdata & (0x80 >> (x - sphitx))) && !(Plinef[x] & 64) && x < 255) {
+	x = sphitx;
+	end = x + 8;
+	if (end > count)
+		end = count;
+	if (end > 255)
+		end = 255;
+	if ((PPU[1] & 6) != 6 && x < 8)
+		x = 8;		/* neither is there where one of them is clipped */
+	for (; x < end; x++) {
+		if ((sphitdata & (0x80 >> (x - sphitx))) && !(Plinef[x] & 64)) {
 			PPU_status |= 0x40;
 			sphitx = 0x100;
 			break;
@@ -786,15 +807,13 @@ static void FASTAPASS(1) RefreshLine(int lastpixel) {
 								 */
 	if (norecurse) return;
 
-	if (sphitx != 0x100 && !(PPU_status & 0x40)) {
-		if ((sphitx < (lastpixel - 16)) && !(sphitx < ((lasttile - 2) * 8)))
-			lasttile++;
-	}
-
 	if (lasttile > 34) lasttile = 34;
 	numtiles = lasttile - firsttile;
 
-	if (numtiles <= 0) return;
+	if (numtiles <= 0) {
+		CheckSpriteHit(lastpixel - READ_LEAD - 1);
+		return;
+	}
 
 	P = Pline;
 
@@ -984,8 +1003,7 @@ drawn:
 		tofix = 0;
 	}
 
-	/* This only works right because of a hack earlier in this function. */
-	CheckSpriteHit(lastpixel);
+	CheckSpriteHit(lastpixel - READ_LEAD - 1);
 
 	if (InputScanlineHook && (lastpixel - 16) >= 0) {
 		InputScanlineHook(Plinef, spork ? sprlinebuf : 0, linestartts, lasttile * 8 - 16);
@@ -1315,6 +1333,29 @@ static INLINE int NextSprite(uint32_t *lo, uint32_t *hi) {
 	return -1;
 }
 
+/* Where in the line the search for the sprites of the next one finds a ninth, which
+ * takes 8 dots for each of the first eight and 2 for every other. From there it goes to
+ * the next byte with each sprite by mistake, so that most of them aren't an Y. */
+static int OverflowDot(int line) {
+	uint8_t const H = 8 + ((PPU[0] & 0x20) >> 2);
+	uint32_t lo, hi;
+	int i = 0, n;
+
+	if (spr_lines_dirty || spr_lines_h != H)
+		BuildSpriteLines(H);
+	lo = spr_line_lo[line];
+	hi = spr_line_hi[line];
+	if (!hi && lo < 0x80)
+		return NO_OVERFLOW;
+	for (n = 0; n < 8; n++)
+		if ((i = NextSprite(&lo, &hi)) < 0)
+			return NO_OVERFLOW;
+	for (n = i * 4 + 4; n < 0x100; n += (n & 3) == 3 ? 1 : 5)
+		if ((unsigned)(line - SPRAM[n]) < H)
+			return OVERFLOW_FIRST + ((n >> 2) - 8) * 2;
+	return NO_OVERFLOW;
+}
+
 static void FetchSpriteData(void) {
 	uint8_t ns, sb;
 	SPR *spr;
@@ -1410,10 +1451,8 @@ static void FetchSpriteData(void) {
 				}
 
 				ns++;
-			} else {
-				PPU_status |= 0x20;
+			} else
 				break;
-			}
 		}
 	else
 		while ((i = NextSprite(&cand_lo, &cand_hi)) >= 0) {
@@ -1477,15 +1516,13 @@ static void FetchSpriteData(void) {
 				}
 
 				ns++;
-			} else {
-				PPU_status |= 0x20;
+			} else
 				break;
-			}
 		}
 
-	/* Handle case when >8 sprites per scanline option is enabled. */
-	if (ns > 8) PPU_status |= 0x20;
-	else if (PPU_hook) {
+	if (ns >= 8 && !(PPU_status & 0x20) && OverflowDot(scanline) < NO_OVERFLOW)
+		PPU_status |= 0x20;
+	if (ns <= 8 && PPU_hook) {
 		for (n = 0; n < (8 - ns); n++) {
 			PPU_hook(0x2000);
 			PPU_hook(vofs);
@@ -1826,6 +1863,7 @@ int FCEUPPU_Loop(int skip) {
 
 			/* Clean this stuff up later. */
 			spork = numsprites = 0;
+			sphitx = 0x100;
 #ifdef HAVE_HDPACK
 			/* Those fetched for line 240 are not line 0's either. */
 			if (hdnes_active) {

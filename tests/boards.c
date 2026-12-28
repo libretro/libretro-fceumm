@@ -2031,6 +2031,64 @@ static void sprites_bus_code(void)
    op_abs(0x4C, CODE + pc);
 }
 
+static unsigned sprite_left, sprite_line;
+
+/* $2002 is read 16 times during line 80, for which there are eight sprites, one that
+ * isn't, and one with a second byte like an Y there: they go to $50 on. The first of
+ * them is at the left edge, where only the background is shown.
+ * $60 and $61 are from below in this frame and in the next one. */
+static void sprite_flags_code(void)
+{
+   unsigned i;
+   op(0xA2, 0x00);
+   op(0xA9, 0xFF);
+   op_abs(0x9D, 0x0200);
+   op(0xE8, 0xD0);
+   code[pc++] = 0xFA;
+   for (i = 0; i < 8; i++)
+      store(0x0200 + i * 4, 80);
+   store(0x0200, sprite_line);
+   store(0x0201, 0x00);
+   store(0x0202, 0x00);
+   store(0x0203, sprite_left);
+   store(0x0225, 80);
+   store(0x2000, 0x00);
+   store(0x2001, 0x00);
+   ppu_addr(0x0000);
+   op(0xA9, 0xFF);                              /* tile 0 is opaque, and it's everywhere */
+   op(0xA2, 0x10);
+   op_abs(0x8D, 0x2007);
+   code[pc++] = 0xCA;
+   op(0xD0, 0xFA);
+   ppu_addr(0x2000);
+   op(0xA9, 0x00);
+   op(0xA0, 0x04);
+   op_abs(0x8D, 0x2007);                        /* sta; inx; bne; dey; bne */
+   op(0xE8, 0xD0);
+   op(0xFA, 0x88);
+   op(0xD0, 0xF7);
+   ppu_addr(0x0000);
+   op_abs(0x2C, 0x2002);
+   op_abs(0x2C, 0x2002);
+   op(0x10, 0xFB);
+   store(0x2003, 0x00);
+   store(0x4014, 0x02);
+   store(0x2001, 0x1A);
+   wait_cycles(1841 + 80 * 341 / 3);
+   for (i = 0; i < 16; i++)
+   {
+      op_abs(0xAD, 0x2002);
+      op(0x85, 0x50 + i);
+   }
+   wait_cycles(1000);
+   op_abs(0xAD, 0x2002);
+   op(0x85, 0x60);
+   wait_cycles(29781);
+   op_abs(0xAD, 0x2002);
+   op(0x85, 0x61);
+   op_abs(0x4C, CODE + pc);
+}
+
 static void test_timing(void)
 {
 #define REVISION(name, sub) \
@@ -2067,6 +2125,13 @@ static void test_timing(void)
    static const case_t look  = { "0: $2004 while a line is drawn", 0, -1, 2, 1,
       { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
    unsigned cleared = 0, looked = 0;
+   static const case_t ninth = { "0: where in a line there are too many sprites", 0, -1, 2, 0,
+      { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+   static const case_t left  = { "0: sprite 0 doesn't hit where it's clipped", 0, -1, 2, 0,
+      { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+   static const case_t below = { "0: sprite 0 below the picture hits nothing", 0, -1, 2, 0,
+      { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+   unsigned hits[2], over = 0;
    static const case_t miss  = { "0: sprite 0 misses what is below it", 0, -1, 2, 0,
       { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
 #undef TIMING
@@ -2195,6 +2260,24 @@ static void test_timing(void)
    ok = ok && cleared + looked == 16 && cleared > 3 && looked > 6;
    c.unload_game();
    check(ok, look.name);
+
+   own_code    = sprite_flags_code;
+   sprite_line = 80;
+   for (sprite_left = 0; sprite_left < 2; sprite_left++)
+   {
+      ok = play(&ninth);
+      for (over = i = 0; i < 16; i++)
+         over += !(ram(0x50 + i) & 0x20);
+      hits[sprite_left] = ram(0x60) & 0x40;
+      c.unload_game();
+   }
+   check(ok && over > 4 && over < 9, ninth.name);
+   check(ok && !hits[0] && hits[1], left.name);
+   sprite_line = 239;
+   sprite_left = 80;
+   ok          = play(&below) && !(ram(0x60) & 0x40) && !(ram(0x61) & 0x40);
+   c.unload_game();
+   check(ok, below.name);
 
    own_code = mmc3_revision_code;
    for (i = 0; i < 4; i++)
