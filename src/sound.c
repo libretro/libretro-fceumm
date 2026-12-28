@@ -454,7 +454,7 @@ static DECLFR(StatusRead) {
 	/* The flag is set three cycles in a row. The first is just before the lengths. */
 	if (!fcnt && !(IRQFrameMode & 0x3) && fhcnt - now <= 48)
 		ret |= 0x40;
-	else if (fcnt != 1 || now - (fhcnt - (PAL ? fhinc : 7458 * 48)) > 0) {
+	else if (fcnt != 1 || now - (fhcnt - (PAL ? 8314 : 7458) * 48) > 0) {
 		SIRQStat &= ~0x40;
 		X6502_IRQEnd(FCEU_IQFCOUNT);
 	}
@@ -542,9 +542,9 @@ static void FASTAPASS(1) FrameSoundStuff(int V) {
  * 5-step mode waits longer before 0. */
 static int32_t FrameStep(void) {
 	if (fcnt == 3 && (IRQFrameMode & 0x2))
-		return PAL ? fhinc * 2 : 14910 * 48;
+		return (PAL ? 16626 : 14910) * 48;
 	if (PAL)
-		return fhinc;
+		return (fcnt == 2 ? 8312 : 8314) * 48;
 	return (fcnt == 1 ? 7456 : 7458) * 48;
 }
 
@@ -1128,9 +1128,8 @@ static DECLFW(Write_IRQFM) {
 	V = (V & 0xC0) >> 6;
 	IRQFrameMode = V;
 	fcnt = 0;
-	fhcnt = X6502_OpCycles() * 48;	/* from the start of the opcode, as all is counted */
-	if (!PAL)
-		fhcnt += (7460 + ((timestampbase + timestamp) & 1)) * 48 - FrameStep();
+	/* from the start of the opcode, as all is counted */
+	fhcnt = (X6502_OpCycles() + 2 + ((timestampbase + timestamp) & 1)) * 48;
 	if (V & 2)
 		FrameSoundUpdate();
 	else {
@@ -1344,7 +1343,7 @@ void FCEUSND_Power(void) {
 void SetSoundVariables(void) {
 	int x;
 
-	fhinc = PAL ? 16626 : 14915;	/* *2 CPU clock rate */
+	fhinc = PAL ? 16628 : 14915;	/* *2 CPU clock rate */
 	fhinc *= 24;
 
 	if (FSettings.SndRate) {

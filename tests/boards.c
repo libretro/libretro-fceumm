@@ -360,6 +360,7 @@ static int write_file(const char *path, const unsigned char *data, size_t size)
 static unsigned char code[CODE_SIZE];
 static unsigned pc;
 static int battery;
+static unsigned char console_region; /* byte 12 of a NES 2.0 header */
 static void (*own_code)(void); /* if set, what the image does after the writes */
 static unsigned nmi_vector, irq_vector; /* in place of the usual, if set */
 
@@ -513,6 +514,7 @@ static int write_rom(const case_t *t)
    {
       rom[7] |= 0x08;
       rom[8]  = (unsigned char)(t->submapper << 4 | t->mapper >> 8);
+      rom[12] = console_region;
       if (console)
       {
          rom[7] |= 0x03;
@@ -570,6 +572,7 @@ typedef struct
    bool (*load_game)(const struct retro_game_info *);
    void (*unload_game)(void);
    void (*run)(void);
+   void (*get_system_av_info)(struct retro_system_av_info *);
    void *(*get_memory_data)(unsigned);
    size_t (*get_memory_size)(unsigned);
    size_t (*serialize_size)(void);
@@ -610,6 +613,7 @@ static int load_core(void *lib)
          && load_sym(lib, "retro_load_game", &c.load_game)
          && load_sym(lib, "retro_unload_game", &c.unload_game)
          && load_sym(lib, "retro_run", &c.run)
+         && load_sym(lib, "retro_get_system_av_info", &c.get_system_av_info)
          && load_sym(lib, "retro_get_memory_data", &c.get_memory_data)
          && load_sym(lib, "retro_get_memory_size", &c.get_memory_size)
          && load_sym(lib, "retro_serialize_size", &c.serialize_size)
@@ -2101,7 +2105,7 @@ static void length_load_code(void)
       store(0x4014, 0x02);
       store(0x4003, 0x38);
       store(0x4017, 0x40);
-      wait_cycles(14905 + i);
+      wait_cycles((console_region == 1 ? 16619 : 14905) + i);
       store(0x4003, 0x18);
       op(0xA2, 0x00);
       loop = CODE + pc;
@@ -2338,6 +2342,155 @@ static void test_timing(void)
    own_code = NULL;
 }
 
+/* Counts turns of 15 cycles while a flag of $2002 is as the branch says: $60 has them */
+static void count_turns(unsigned branch)
+{
+   op(0xE6, 0x60);
+   op(0xD0, 0x02);
+   op(0xE6, 0x61);
+   op_abs(0x2C, 0x2002);
+   op(branch, 0xF5);
+}
+
+static void start_turns(void)
+{
+   store(0x0060, 0x00);
+   store(0x0061, 0x00);
+}
+
+static void keep_turns(unsigned to)
+{
+   op(0xA5, 0x60);
+   op(0x85, to);
+   op(0xA5, 0x61);
+   op(0x85, to + 1);
+}
+
+/* How long a frame takes goes to $50; to $52 when in it sprite 0 is hit in line 101,
+ * and to $54 when an MMC3 interrupts at the end of line 100 */
+static void region_code(void)
+{
+   static const unsigned char irq[] = { 0x48, 0xA9, 0x01, 0x85, 0x62, 0x8D, 0x00, 0xE0, 0x68, 0x40 };
+   op_abs(0x4C, CODE + pc + 3 + sizeof(irq));
+   nmi_vector = irq_vector = CODE + pc;
+   memcpy(code + pc, irq, sizeof(irq));
+   pc += sizeof(irq);
+   store(0x4017, 0x40);
+   op(0xA2, 0x00);
+   op(0xA9, 0xFF);
+   op_abs(0x9D, 0x0200);
+   op(0xE8, 0xD0);
+   code[pc++] = 0xFA;
+   store(0x0200, 100);
+   store(0x0201, 0x00);
+   store(0x0202, 0x00);
+   store(0x0203, 0x40);
+   store(0x0062, 0x00);
+   store(0x2000, 0x00);
+   store(0x2001, 0x00);
+   store(0x8000, 0x02);                         /* sprites have a pattern table of their own */
+   store(0x8001, 0x00);
+   ppu_addr(0x0000);
+   op(0xA9, 0xFF);                              /* tile 0 is opaque, and it's everywhere */
+   op(0xA2, 0x10);
+   op_abs(0x8D, 0x2007);
+   code[pc++] = 0xCA;
+   op(0xD0, 0xFA);
+   ppu_addr(0x2000);
+   op(0xA9, 0x00);
+   op(0xA0, 0x04);
+   op_abs(0x8D, 0x2007);                        /* sta; inx; bne; dey; bne */
+   op(0xE8, 0xD0);
+   op(0xFA, 0x88);
+   op(0xD0, 0xF7);
+   ppu_addr(0x0000);
+   op_abs(0x2C, 0x2002);
+   op_abs(0x2C, 0x2002);
+   op(0x10, 0xFB);
+   store(0x2003, 0x00);
+   store(0x4014, 0x02);
+   store(0x2000, 0x08);
+   store(0x2001, 0x1E);
+   op_abs(0x2C, 0x2002);
+   op(0x10, 0xFB);
+   start_turns();
+   count_turns(0x10);
+   keep_turns(0x50);
+   start_turns();
+   count_turns(0x70);
+   count_turns(0x50);
+   keep_turns(0x52);
+   op_abs(0x2C, 0x2002);
+   op(0x10, 0xFB);
+   store(0xC000, 100);
+   store(0xC001, 0x00);
+   store(0xE000, 0x00);
+   store(0xE001, 0x00);
+   op(0x58, 0xEA);
+   start_turns();
+   op(0xE6, 0x60);                              /* inc; bne; inc; lda; nop; beq */
+   op(0xD0, 0x02);
+   op(0xE6, 0x61);
+   op(0xA5, 0x62);
+   op(0xF0, 0xF6);
+   keep_turns(0x54);
+   op(0xA9, 0x01);
+   op(0x85, 0x63);
+   op_abs(0x4C, CODE + pc);
+}
+
+static void test_regions(void)
+{
+   static const char *const names[4] = {
+      "4: an NTSC console", "4: a PAL console", "4: one for both", "4: a Dendy"
+   };
+   /* turns of 15 cycles, and for the last one of 14 */
+   static const unsigned lines[4]    = { 262, 312, 262, 312 };
+   static const unsigned before[4]   = { 21, 71, 21, 21 };      /* the picture */
+   static const case_t base = { NULL, 4, 0, 2, 0, { { 0x0040, 0 } }, { X, X, X, X },
+      { X, X, X, X, X, X, X, X }, 0 };
+   static const case_t length = { "0: where a PAL console counts lengths", 0, 0, 2, 1, { { 0x0040, 0 } },
+      { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+   unsigned region, i;
+   int ok;
+   for (region = 0; region < 4; region++)
+   {
+      struct retro_system_av_info info;
+      case_t t        = base;
+      double const of = region == 1 ? 341 / 3.2 : 341 / 3.0; /* cycles in a line */
+      double got[3];
+      t.name         = names[region];
+      console_region = (unsigned char)region;
+      own_code       = region_code;
+      ok             = play(&t);
+      for (i = 0; i < 6; i++)
+         c.run();
+      ok = ok && ram(0x63) == 1;
+      for (i = 0; i < 3; i++)
+         got[i] = (ram(0x50 + i * 2) + ram(0x51 + i * 2) * 256.0) * (i == 2 ? 14 : 15) / of;
+      c.get_system_av_info(&info);
+      ok = ok && got[0] > lines[region] - 0.8 && got[0] < lines[region] + 0.5;
+      ok = ok && got[1] > before[region] + 100.7 && got[1] < before[region] + 101.7;
+      ok = ok && got[2] > before[region] + 99.0 && got[2] < before[region] + 101.2;
+      ok = ok && (info.timing.fps < 55) == (lines[region] == 312);
+      c.unload_game();
+      check(ok, names[region]);
+   }
+   nmi_vector = irq_vector = 0;
+
+   console_region = 1;
+   own_code       = length_load_code;
+   ok             = play(&length);
+   for (i = 0; i < 12; i++)
+      c.run();
+   for (region = i = 0; i < 8; i++)
+      region = region * 10 + ram(0x50 + i);
+   c.unload_game();
+   check(ok && region == 11115222, length.name);
+   console_region = 0;
+   own_code       = NULL;
+}
+
 int main(int argc, char **argv)
 {
    void *lib = LIB_OPEN(argc > 1 ? argv[1] : "./fceumm_libretro.so");
@@ -2379,6 +2532,7 @@ int main(int argc, char **argv)
    test_flash();
    test_irq();
    test_timing();
+   test_regions();
 
    c.deinit();
    remove(ROM_NAME);
