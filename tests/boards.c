@@ -2124,6 +2124,32 @@ static void length_load_code(void)
    op_abs(0x4C, CODE + pc);
 }
 
+/* A frame with only the background leaves $2003 at 0 as well */
+static void oam_address_code(void)
+{
+   op(0xA2, 0x00);
+   op(0x8A, 0x9D);                              /* txa; sta $0200,x; inx; bne */
+   code[pc++] = 0x00;
+   code[pc++] = 0x02;
+   op(0xE8, 0xD0);
+   code[pc++] = 0xF9;
+   store(0x2001, 0x00);
+   store(0x2003, 0x00);
+   store(0x4014, 0x02);
+   op_abs(0x2C, 0x2002);
+   op_abs(0x2C, 0x2002);
+   op(0x10, 0xFB);
+   store(0x2003, 0x04);
+   store(0x2001, 0x08);
+   op_abs(0x2C, 0x2002);
+   op(0x10, 0xFB);
+   op_abs(0xAD, 0x2004);
+   op(0x85, 0x50);
+   op(0xA9, 0x01);
+   op(0x85, 0x51);
+   op_abs(0x4C, CODE + pc);
+}
+
 static void test_timing(void)
 {
 #define REVISION(name, sub) \
@@ -2167,6 +2193,8 @@ static void test_timing(void)
    static const case_t below = { "0: sprite 0 below the picture hits nothing", 0, -1, 2, 0,
       { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
    static const case_t load  = { "0: a length isn't loaded where it counts", 0, -1, 2, 1,
+      { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+   static const case_t reset = { "0: $2003 after a frame with only the background", 0, -1, 2, 1,
       { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
    unsigned hits[2], over = 0;
    static const case_t miss  = { "0: sprite 0 misses what is below it", 0, -1, 2, 0,
@@ -2315,6 +2343,11 @@ static void test_timing(void)
    ok          = play(&below) && !(ram(0x60) & 0x40) && !(ram(0x61) & 0x40);
    c.unload_game();
    check(ok, below.name);
+
+   own_code = oam_address_code;
+   ok       = play(&reset) && ram(0x51) == 1 && !ram(0x50);
+   c.unload_game();
+   check(ok, reset.name);
 
    own_code = length_load_code;
    ok       = play(&load);

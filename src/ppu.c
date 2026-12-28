@@ -294,7 +294,7 @@ static uint8_t SpritesBus(const uint8_t *oam, int line, int height, int dot) {
 static DECLFR(A2004) {
 	if (scanline < 240 && (ScreenON || SpriteON)) {
 		int line = scanline;
-		int dot  = READ_DOT;
+		int dot  = READ_DOT - 4;	/* what is on the bus is from a bit before */
 
 		if (dot < 0) {	/* the line before it hasn't ended */
 			dot += 341;
