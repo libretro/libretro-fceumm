@@ -55,6 +55,16 @@ void Mapper23_Init (CartInfo *info) {
 		case 3:  VRC2_init(info, sync, 0x01, 0x02, NULL, NULL, NULL, NULL); break;
 		default: VRC4_init(info, sync, 0x05, 0x0A, 1, NULL, NULL, NULL, NULL, NULL); break;
 	}
+	/* Kid Dracula (World) finds its English texts in the RAM, put there by the emulator
+	 * it was sold with. The ROM is without them: it gets by if each of them ends at once,
+	 * but doesn't with RAM that is 0. It has nothing to save. */
+	if (info->CRC32 == 0x64AFD592) {
+		info->battery = 0;
+		WRAM_init(info, 8);
+		if (WRAMSize)
+			memset(PRGptr[0x10], 0xFF, WRAMSize);
+		return;
+	}
 	WRAM_init(info, 8);
 }
 
