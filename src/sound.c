@@ -1294,6 +1294,7 @@ void FCEUSND_Reset(void) {
 	TriCount = 0;
 	TriMode = 0;
 	tristep = 0;
+	lq_tcout = 15 * 3;	/* the level of that step */
 	EnabledChannels = 0;
 	for (x = 0; x < 4; x++)
 		lengthcount[x] = 0;
@@ -1335,8 +1336,10 @@ void FCEUSND_Power(void) {
 	 * filter.c and were not previously cleared on cart load, so a
 	 * second cart loaded in the same process inherited the first
 	 * cart's IIR state. Audibly minor on its own but breaks
-	 * frame-determinism for the first samples of a new run. */
-	SexyFilter_Reset();
+	 * frame-determinism for the first samples of a new run.
+	 * The triangle rests at its highest level, of which NeoFilterSound makes
+	 * eight times as much, and the low quality adds up 16. */
+	SexyFilter_Reset(wl2(lq_tcout * FSettings.TriangleVolume / 256) * (FSettings.soundq ? 8 : 16));
 }
 
 

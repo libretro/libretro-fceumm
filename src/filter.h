@@ -14,7 +14,7 @@ void SexyFilter2(int32_t *in, int32_t count);
  * starting cart B in a process that previously ran cart A inherits
  * cart A's IIR state - audibly minor but breaks frame-determinism for
  * the first samples of cart B. */
-void SexyFilter_Reset(void);
+void SexyFilter_Reset(int32_t level);
 
 extern int64_t sexyfilter_acc1, sexyfilter_acc2;
 extern int64_t sexyfilter2_acc;

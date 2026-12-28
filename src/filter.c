@@ -34,9 +34,19 @@ int64_t sexyfilter_acc1 = 0, sexyfilter_acc2 = 0;
  * SexyFilter_Reset can zero it too. */
 int64_t sexyfilter2_acc = 0;
 
-void SexyFilter_Reset(void)
+/* The gain ahead of the volume, with 16 fractional bits */
+static int32_t FilterGain(void)
 {
-   sexyfilter_acc1 = 0;
+	int32_t const vmul = (256 << 16) * 3 / 4 / 100;
+
+	/* TODO:  Increase volume in low quality sound rendering code itself */
+	return FSettings.soundq ? vmul / 4 : vmul * 2;
+}
+
+/* level is what comes in as long as nothing plays, which the filters are used to then. */
+void SexyFilter_Reset(int32_t level)
+{
+   sexyfilter_acc1 = (int64_t)level * FilterGain();
    sexyfilter_acc2 = 0;
    sexyfilter2_acc = 0;
    /* mrindex is reset in MakeFilters, which FCEUI_Sound calls on
@@ -96,12 +106,7 @@ void SexyFilter(int32_t *in, int32_t *out, int32_t count) {
 
 	mul1 = (94 << 16) / FSettings.SndRate;
 	mul2 = (24 << 16) / FSettings.SndRate;
-	vmul = (256 << 16) * 3 / 4 / 100;
-
-	if (FSettings.soundq)
-		vmul /= 4;
-	else
-		vmul *= 2;	/* TODO:  Increase volume in low quality sound rendering code itself */
+	vmul = FilterGain();
 
 	while (count) {
 		int64_t ino = (int64_t) * in * vmul;
