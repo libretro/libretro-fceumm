@@ -207,7 +207,8 @@ static void StateRestore(int version) {
 	Sync();
 }
 
-/* VRC6 Sound */
+/* VRC6 Sound. A square is as loud as one of the APU: those that were measured are
+ * from 1.1 dB below to 0.2 dB above. */
 
 static void DoSQV1(void);
 static void DoSQV2(void);
@@ -216,7 +217,7 @@ static void DoSawV(void);
 static INLINE void DoSQV(int x) {
 	int32_t V;
 	int32_t amp = GetExpOutput(SND_VRC6,
-		(((vpsg1[x << 2] & 15) << 8) * 6 / 8) >> 4);
+		(((vpsg1[x << 2] & 15) << 8) * 5 / 8) >> 4);
 	int32_t start, end;
 
 	start = cvbc[x];
@@ -270,7 +271,7 @@ static void DoSawV(void) {
 		uint32_t freq3;
 		/* The output held since the last step. */
 		uint32_t duff = GetExpOutput(SND_VRC6,
-			(((phaseacc >> 3) & 0x1f) << 4) * 6 / 8);
+			(((phaseacc >> 3) & 0x1f) << 4) * 5 / 8);
 
 		freq3 = (vpsg2[1] + ((vpsg2[2] & 15) << 8) + 1);
 
@@ -291,7 +292,7 @@ static void DoSawV(void) {
 				if (vcount[2] <= 0)
 					goto rea;
 				duff = GetExpOutput(SND_VRC6,
-					(((phaseacc >> 3) & 0x1f) << 4) * 6 / 8);
+					(((phaseacc >> 3) & 0x1f) << 4) * 5 / 8);
 			}
 			Wave[V >> 4] += duff;
 		}
@@ -301,7 +302,7 @@ static void DoSawV(void) {
 static INLINE void DoSQVHQ(int x) {
 	int32_t V;
 	int32_t amp = GetExpOutput(SND_VRC6,
-		((vpsg1[x << 2] & 15) << 8) * 6 / 8);
+		((vpsg1[x << 2] & 15) << 8) * 5 / 8);
 
 	if (vpsg1[(x << 2) | 0x2] & 0x80) {
 		if (vpsg1[x << 2] & 0x80) {
@@ -342,7 +343,7 @@ static void DoSawVHQ(void) {
 	if (vpsg2[2] & 0x80) {
 		for (V = cvbc[2]; V < (int)SOUNDTS; V++) {
 			WaveHi[V] += GetExpOutput(SND_VRC6,
-				(((phaseacc >> 3) & 0x1f) << 8) * 6 / 8);
+				(((phaseacc >> 3) & 0x1f) << 8) * 5 / 8);
 			vcount[2]--;
 			if (vcount[2] <= 0) {
 				vcount[2] = (vpsg2[1] + ((vpsg2[2] & 15) << 8) + 1) << 1;

@@ -554,6 +554,11 @@ static void MMC5_StateRestore(int version) {
 }
 
 
+/* Both are as loud as those of the APU; the squares that were measured are up to 1 dB
+ * above. */
+#define SQUARE_STEP 11
+#define PCM_STEP    3
+
 static void Do5PCM(void) {
 	int32_t V;
 	int32_t start, end;
@@ -564,7 +569,7 @@ static void Do5PCM(void) {
 	MMC5Sound.BC[2] = end;
 
 	if (!(PCMControl & 0x40) && MMC5Sound.raw) {
-		int32_t amp = GetExpOutput(SND_MMC5, MMC5Sound.raw << 1);
+		int32_t amp = GetExpOutput(SND_MMC5, MMC5Sound.raw * PCM_STEP);
 		for (V = start; V < end; V++)
 			Wave[V >> 4] += amp;
 	}
@@ -573,7 +578,7 @@ static void Do5PCM(void) {
 static void Do5PCMHQ(void) {
 	uint32_t V;
 	if (!(PCMControl & 0x40) && MMC5Sound.raw) {
-		int32_t amp = GetExpOutput(SND_MMC5, MMC5Sound.raw << 5);
+		int32_t amp = GetExpOutput(SND_MMC5, (MMC5Sound.raw * PCM_STEP) << 4);
 		for (V = MMC5Sound.BC[2]; V < SOUNDTS; V++)
 			WaveHi[V] += amp;
 	}
@@ -704,7 +709,7 @@ static void Do5SQ(int P, uint32_t ts) {
 	MMC5Sound.BC[P] = end;
 
 	wl = MMC5Sound.wl[P] + 1;
-	amp = GetExpOutput(SND_MMC5, SquareVolume(P) << 4);
+	amp = GetExpOutput(SND_MMC5, SquareVolume(P) * SQUARE_STEP);
 	rthresh = tal[(MMC5Sound.env[P] & 0xC0) >> 6];
 
 	if (wl >= 8 && MMC5Sound.length[P]) {
@@ -734,7 +739,7 @@ static void Do5SQHQ(int P, uint32_t ts) {
 	int32_t amp, rthresh, wl;
 
 	wl = MMC5Sound.wl[P] + 1;
-	amp = GetExpOutput(SND_MMC5, SquareVolume(P) << 8);
+	amp = GetExpOutput(SND_MMC5, (SquareVolume(P) * SQUARE_STEP) << 4);
 	rthresh = tal[(MMC5Sound.env[P] & 0xC0) >> 6];
 
 	if (wl >= 8 && MMC5Sound.length[P]) {

@@ -296,8 +296,14 @@ static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)
    }
 }
 
+/* How loud channels are next to a square of the APU at 15 */
+static double sound_sum;  /* of how far from 0 samples are */
+static double sound_count;
+
 static void audio_cb(int16_t l, int16_t r)
 {
+   sound_sum += (l < 0) ? -(double)l : l;
+   sound_count++;
    (void)r;
    if (l < quietest)
       quietest = l;
@@ -2524,6 +2530,98 @@ static void test_regions(void)
    own_code       = NULL;
 }
 
+static int level_kind;
+
+static void levels_code(void)
+{
+   unsigned loop;
+   store(0x4017, 0x40);
+   store(0x4001, 0x08);
+   store(0x4005, 0x08);
+   store(0x4000, level_kind == 2 ? 0xB1 : 0xBF);
+   store(0x4004, 0xBF);
+   store(0x4002, 0x6F);
+   store(0x4006, 0x6F);
+   store(0x4015, level_kind > 3 ? 0x00 : level_kind == 1 ? 0x03 : level_kind == 3 ? 0x00 : 0x01);
+   store(0x4003, 0x00);
+   store(0x4007, 0x00);
+   switch (level_kind)
+   {
+      case 3:                                   /* the DMC goes from 0 to 127 and back */
+         loop = CODE + pc;
+         store(0x4011, 0x7F);
+         wait_cycles(890);
+         store(0x4011, 0x00);
+         wait_cycles(887);
+         op_abs(0x4C, loop);
+         return;
+      case 4:                                   /* MMC5 */
+         store(0x5015, 0x01);
+         store(0x5000, 0xBF);
+         store(0x5002, 0x6F);
+         store(0x5003, 0x00);
+         break;
+      case 5:                                   /* VRC6 */
+         store(0x9003, 0x00);
+         store(0x9000, 0x7F);
+         store(0x9001, 0x6F);
+         store(0x9002, 0x80);
+         break;
+      case 6:                                   /* Sunsoft's at 12 and at 15 */
+      case 7:
+         store(0xC000, 0x07);
+         store(0xE000, 0x3E);
+         store(0xC000, 0x00);
+         store(0xE000, 0x37);
+         store(0xC000, 0x01);
+         store(0xE000, 0x00);
+         store(0xC000, 0x08);
+         store(0xE000, level_kind == 6 ? 12 : 15);
+         break;
+   }
+   op_abs(0x4C, CODE + pc);
+}
+
+static void test_levels(void)
+{
+#define LEVEL(name, mapper) { name, mapper, -1, 2, 1, { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 }
+   static const case_t cases[8] = {
+      LEVEL("levels: a square at 15", 0),
+      LEVEL("levels: two of them", 0),
+      LEVEL("levels: a square at 1", 0),
+      LEVEL("levels: the DMC", 0),
+      LEVEL("levels: a square of the MMC5", 5),
+      LEVEL("levels: a square of the VRC6", 24),
+      LEVEL("levels: Sunsoft's at 12", 69),
+      LEVEL("levels: Sunsoft's at 15", 69)
+   };
+#undef LEVEL
+   /* by the formulas of the DACs, and then as they were measured */
+   static const double expected[8] = { 1.0, 1.732, 0.078, 2.905, 1.05, 0.96, 0.86, 2.44 };
+   double first = 1.0;
+   unsigned i;
+   own_code = levels_code;
+   for (level_kind = 0; level_kind < 8; level_kind++)
+   {
+      double level, margin;
+      int ok = play(&cases[level_kind]);
+      for (i = 0; i < 40; i++)
+         c.run();
+      sound_sum = sound_count = 0;
+      for (i = 0; i < 40; i++)
+         c.run();
+      c.unload_game();
+      level = sound_count ? sound_sum / sound_count : 0;
+      if (!level_kind)
+         first = level;
+      level /= first;
+      margin = expected[level_kind] * 0.07 + 0.003;
+      check(ok && level > expected[level_kind] - margin && level < expected[level_kind] + margin,
+            cases[level_kind].name);
+   }
+   own_code = NULL;
+}
+
 int main(int argc, char **argv)
 {
    void *lib = LIB_OPEN(argc > 1 ? argv[1] : "./fceumm_libretro.so");
@@ -2566,6 +2664,7 @@ int main(int argc, char **argv)
    test_irq();
    test_timing();
    test_regions();
+   test_levels();
 
    c.deinit();
    remove(ROM_NAME);

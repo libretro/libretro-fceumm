@@ -159,18 +159,20 @@ static DECLFW(M69SWrite1) {
 	sreg[sndcmd] = V;
 }
 
+/* A step is 3 dB. At 12 it's 1.3 dB below a square of the APU, as was measured. */
+static const uint16_t levels[16] = {
+	0, 3, 4, 6, 8, 12, 16, 23, 33, 46, 65, 93, 131, 185, 262, 370
+};
+
 /* dcount holds the output level in bit 0 and, above it, how many whole
  * blocks of 2^30 are left of a half period, which runs up to 2^33. */
 static void DoAYSQ(int x) {
 	int32_t period = (sreg[x << 1] | ((sreg[(x << 1) + 1] & 15) << 8)) + 1;
 	int32_t blocks = (period >> 9) << 1;
 	int32_t rest = (period & 511) << (4 + 17);
-	int32_t amp = (sreg[0x8 + x] & 15) << 2;
+	int32_t amp = GetExpOutput(SND_S5B, levels[sreg[0x8 + x] & 15]);
 	int32_t start, end;
 	int V;
-
-	amp += amp >> 1;
-	amp = GetExpOutput(SND_S5B, amp);
 
 	start = CAYBC[x];
 	end = (SOUNDTS << 16) / soundtsinc;
@@ -203,10 +205,7 @@ static void DoAYSQ(int x) {
 static void DoAYSQHQ(int x) {
 	uint32_t V;
 	int32_t freq = ((sreg[x << 1] | ((sreg[(x << 1) + 1] & 15) << 8)) + 1) << 4;
-	int32_t amp = (sreg[0x8 + x] & 15) << 6;
-
-	amp += amp >> 1;
-	amp = GetExpOutput(SND_S5B, amp);
+	int32_t amp = GetExpOutput(SND_S5B, levels[sreg[0x8 + x] & 15] << 4);
 
 	if (!(sreg[0x7] & (1 << x))) {
 		for (V = CAYBC[x]; V < SOUNDTS; V++) {
