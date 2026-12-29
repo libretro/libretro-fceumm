@@ -299,10 +299,17 @@ static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)
 /* How loud channels are next to a square of the APU at 15 */
 static double sound_sum;  /* of how far from 0 samples are */
 static double sound_count;
+static double sound_turns;  /* how often they went from one side to the other */
+static int sound_side;
 
 static void audio_cb(int16_t l, int16_t r)
 {
    sound_sum += (l < 0) ? -(double)l : l;
+   if (l && (l < 0) != sound_side)
+   {
+      sound_side = l < 0;
+      sound_turns++;
+   }
    sound_count++;
    (void)r;
    if (l < quietest)
@@ -2580,7 +2587,7 @@ static void levels_code(void)
          store(0xC000, 0x07);
          store(0xE000, 0x3E);
          store(0xC000, 0x00);
-         store(0xE000, 0x37);
+         store(0xE000, 0x38);
          store(0xC000, 0x01);
          store(0xE000, 0x00);
          store(0xC000, 0x08);
@@ -2628,13 +2635,43 @@ static void levels_code(void)
          vrc7(0x20, 0x19);
          break;
    }
+   if (level_kind > 14)                         /* Sunsoft's noise and envelopes */
+   {
+      static const unsigned char regs[9][6] = { /* $00, $06, $07, $08, $0B, $0D */
+         { 0x38, 0x08, 0x37, 0x0C, 0x00, 0x00 },
+         { 0x38, 0x08, 0x36, 0x0C, 0x00, 0x00 },
+         { 0x38, 0x00, 0x3F, 0x10, 0x04, 0x08 },
+         { 0x38, 0x00, 0x3F, 0x10, 0x02, 0x0E },
+         { 0x38, 0x00, 0x3E, 0x10, 0x04, 0x04 },
+         { 0x38, 0x00, 0x3E, 0x10, 0x04, 0x0D },
+         { 0x38, 0x00, 0x3E, 0x10, 0x04, 0x0F },
+         { 0x38, 0x00, 0x3F, 0x0F, 0x04, 0x00 },
+         { 0x38, 0x00, 0x3E, 0x0C, 0x00, 0x00 }
+      };
+      static const unsigned char numbers[6] = { 0x00, 0x06, 0x07, 0x08, 0x0B, 0x0D };
+      for (loop = 0; loop < 14; loop++)
+      {
+         store(0xC000, loop);
+         store(0xE000, 0x00);
+      }
+      for (loop = 0; loop < 6; loop++)
+      {
+         store(0xC000, numbers[loop]);
+         store(0xE000, regs[level_kind - 15][loop]);
+      }
+      if (level_kind == 23)
+      {
+         store(0xC000, 0x18);
+         store(0xE000, 0x0F);
+      }
+   }
    op_abs(0x4C, CODE + pc);
 }
 
 static void test_levels(void)
 {
 #define LEVEL(name, mapper, submapper) { name, mapper, submapper, 2, 1, { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 }
-   static const case_t cases[15] = {
+   static const case_t cases[24] = {
       LEVEL("levels: a square at 15", 0, -1),
       LEVEL("levels: two of them", 0, -1),
       LEVEL("levels: a square at 1", 0, -1),
@@ -2649,33 +2686,51 @@ static void test_levels(void)
       LEVEL("levels: Namco's with four channels", 19, -1),
       LEVEL("levels: Namco's with a long wave", 19, -1),
       LEVEL("levels: Namco's turned off", 19, -1),
-      LEVEL("levels: a loud channel of the VRC7", 85, -1)
+      LEVEL("levels: a loud channel of the VRC7", 85, -1),
+      LEVEL("levels: Sunsoft's noise", 69, -1),
+      LEVEL("levels: Sunsoft's noise and tone at once", 69, -1),
+      LEVEL("levels: Sunsoft's envelope as a saw", 69, -1),
+      LEVEL("levels: Sunsoft's envelope as a triangle", 69, -1),
+      LEVEL("levels: Sunsoft's envelope that ends", 69, -1),
+      LEVEL("levels: Sunsoft's envelope that holds high", 69, -1),
+      LEVEL("levels: Sunsoft's envelope that holds low", 69, -1),
+      LEVEL("levels: Sunsoft's with neither tone nor noise", 69, -1),
+      LEVEL("levels: Sunsoft's register that isn't there", 69, -1)
    };
 #undef LEVEL
    /* by the formulas of the DACs, and then as they were measured */
-   static const double expected[15] = {
-      1.0, 1.732, 0.078, 2.905, 1.05, 0.96, 0.86, 2.44, 4.27, 6.84, 8.5, 1.71, 6.84, 0.0, 3.5
+   static const double expected[24] = {
+      1.0, 1.732, 0.078, 2.905, 1.05, 0.96, 0.86, 2.44, 4.27, 6.84, 8.5, 1.71, 6.84, 0.0, 3.5,
+      0.83, 0.64, 0.98, 1.0, 0.0, 2.44, 0.0, 0.0, 0.86
    };
-   double first = 1.0;
+   double first = 1.0, turns = 0;
    unsigned i;
    own_code = levels_code;
-   for (level_kind = 0; level_kind < 15; level_kind++)
+   for (level_kind = 0; level_kind < 24; level_kind++)
    {
       double level, margin;
       int ok = play(&cases[level_kind]);
       for (i = 0; i < 40; i++)
          c.run();
-      sound_sum = sound_count = 0;
+      sound_sum = sound_count = sound_turns = 0;
       for (i = 0; i < 40; i++)
          c.run();
       c.unload_game();
       level = sound_count ? sound_sum / sound_count : 0;
       if (!level_kind)
+      {
          first = level;
+         turns = sound_turns;
+      }
       level /= first;
       margin = expected[level_kind] * 0.07 + 0.003;
       check(ok && level > expected[level_kind] - margin && level < expected[level_kind] + margin,
             cases[level_kind].name);
+      /* these are as high as the APU's, or in the envelopes' case 56 / 64 of it */
+      if (level_kind == 17 || level_kind == 18)
+         sound_turns = sound_turns * 64 / 56;
+      if (level_kind == 6 || level_kind == 7 || level_kind == 17 || level_kind == 18 || level_kind == 20)
+         check(sound_turns > turns - 6 && sound_turns < turns + 6, cases[level_kind].name);
    }
    own_code = NULL;
 }

@@ -27,8 +27,6 @@ static int32_t IRQCount;
 static uint8_t *WRAM = NULL;
 static uint32_t WRAMSIZE;
 
-static void(*sfun[3]) (void);
-
 static SFORMAT StateRegs[] =
 {
 	{ &cmdreg, 1, "CMDR" },
@@ -99,15 +97,19 @@ static DECLFW(M69Write1) {
 
 /* SUNSOFT-5/FME-7 Sound */
 
-static void AYSound(int Count);
-static void AYSoundHQ(void);
-static void DoAYSQ(int x);
-static void DoAYSQHQ(int x);
-
 static uint8_t sndcmd, sreg[14];
-static int32_t vcount[3];
-static int32_t dcount[3];
-static int CAYBC[3];
+static int32_t vcount[3];	/* cycles that are left of a half period */
+static int32_t dcount[3];	/* the tone's level, in bit 0 */
+static uint32_t noise;		/* shift register of 17 bits */
+static int32_t noisecount;
+static int32_t envcount;
+static uint8_t envpos;		/* steps since the shape was written, of 64 at most */
+
+/* Where the sound has got to, in cycles and in what is written: cycles too, or
+ * sixteenths of samples in low quality. It's one for all, kept thrice for the
+ * states' sake. */
+static int32_t aytime;
+static int32_t CAYBC[3];
 
 static SFORMAT SStateRegs[] =
 {
@@ -130,170 +132,295 @@ static SFORMAT SStateRegs[] =
 	{ &CAYBC[0], 4 | FCEUSTATE_RLSB, "BC00" },
 	{ &CAYBC[1], 4 | FCEUSTATE_RLSB, "BC01" },
 	{ &CAYBC[2], 4 | FCEUSTATE_RLSB, "BC02" },
+	{ &noise, 4 | FCEUSTATE_RLSB, "NOIS" },
+	{ &noisecount, 4 | FCEUSTATE_RLSB, "NCNT" },
+	{ &envcount, 4 | FCEUSTATE_RLSB, "ECNT" },
+	{ &envpos, 1, "EPOS" },
 
 	{ 0 }
 };
 
-static DECLFW(M69SWrite0) {
-	sndcmd = V % 14;
-}
-
-static DECLFW(M69SWrite1) {
-	GameExpSound.Fill = AYSound;
-	GameExpSound.HiFill = AYSoundHQ;
-	switch (sndcmd) {
-	case 0:
-	case 1:
-	case 8: if (sfun[0]) sfun[0](); break;
-	case 2:
-	case 3:
-	case 9: if (sfun[1]) sfun[1](); break;
-	case 4:
-	case 5:
-	case 10: if (sfun[2]) sfun[2](); break;
-	case 7:
-		if (sfun[0]) sfun[0]();
-		if (sfun[1]) sfun[1]();
-		break;
-	}
-	sreg[sndcmd] = V;
-}
-
-/* A step is 3 dB. At 12 it's 1.3 dB below a square of the APU, as was measured. */
-static const uint16_t levels[16] = {
-	0, 3, 4, 6, 8, 12, 16, 23, 33, 46, 65, 93, 131, 185, 262, 370
+/* Levels as the envelope has them, 1.5 dB apart; a volume v is as 2 * v + 1. At a
+ * volume of 12 it's 1.3 dB below a square of the APU, as was measured. A sixteenth
+ * of these is for low quality. */
+static const uint16_t levels[32] = {
+	   0,    0,   39,   46,   55,   65,   78,   92,
+	 110,  131,  156,  185,  220,  262,  311,  370,
+	 440,  523,  622,  740,  880, 1047, 1245, 1480,
+	1760, 2093, 2489, 2960, 3520, 4186, 4978, 5920
 };
 
-/* dcount holds the output level in bit 0 and, above it, how many whole
- * blocks of 2^30 are left of a half period, which runs up to 2^33. */
-static void DoAYSQ(int x) {
-	int32_t period = (sreg[x << 1] | ((sreg[(x << 1) + 1] & 15) << 8)) + 1;
-	int32_t blocks = (period >> 9) << 1;
-	int32_t rest = (period & 511) << (4 + 17);
-	int32_t amp = GetExpOutput(SND_S5B, levels[sreg[0x8 + x] & 15]);
-	int32_t start, end;
-	int V;
+#define BY_ENVELOPE	0x10
+#define ENV_RAMP	32
 
-	start = CAYBC[x];
-	end = (SOUNDTS << 16) / soundtsinc;
-	if (end <= start) return;
-	CAYBC[x] = end;
+/* These are in cycles. 0 is as 1. */
+static int32_t TonePeriod(int x) {
+	int32_t n = sreg[x << 1] | ((sreg[(x << 1) + 1] & 15) << 8);
+	return (n ? n : 1) << 4;
+}
 
-	if (amp && !(sreg[0x7] & (1 << x))) {
-		int32_t dc = dcount[x];
-		int32_t vc = vcount[x];
+static int32_t NoisePeriod(void) {
+	int32_t n = sreg[6] & 31;
+	return (n ? n : 1) << 5;
+}
 
-		for (V = start; V < end; V++) {
-			if (dc & 1)
-				Wave[V >> 4] += amp;
-			vc -= nesincsize;
-			while (vc <= 0) {
-				if (dc > 1) {
-					dc -= 2;
-					vc += 1 << 30;
-				} else {
-					dc = (dc ^ 1) | blocks;
-					vc += rest;
-				}
-			}
+static int32_t EnvPeriod(void) {
+	int32_t n = sreg[0xB] | (sreg[0xC] << 8);
+	return (n ? n : 1) << 4;
+}
+
+/* Of the shape's bits, 8 is that it goes on after the first ramp, 4 that this goes
+ * up, 2 that every other one goes the other way, and 1 that it holds. */
+static int EnvLevel(int pos) {
+	int shape = sreg[0xD];
+	int up = shape & 4;
+
+	if (pos & ENV_RAMP) {
+		if (!(shape & 8))
+			return 0;
+		if (shape & 1)
+			return (!up == !(shape & 2)) ? 0 : (ENV_RAMP - 1);
+		if (shape & 2)
+			up = !up;
+	}
+	pos &= ENV_RAMP - 1;
+	return up ? pos : (ENV_RAMP - 1 - pos);
+}
+
+static int EnvNext(int pos, int32_t steps) {
+	if ((sreg[0xD] & 9) != 8)	/* holds */
+		return (pos + steps < ENV_RAMP) ? (pos + steps) : ENV_RAMP;
+	return (pos + steps) & (ENV_RAMP * 2 - 1);
+}
+
+#define NOISE_STEP(n) ((n) >> 1 | (((n) ^ (n) >> 3) & 1) << 16)
+
+/* From cycles to where they are written */
+static int32_t AYPos(int32_t time) {
+	if (FSettings.soundq >= 1)
+		return time;
+	return ((uint32_t)time << 16) / soundtsinc;
+}
+
+static void AYFill(int32_t pos, int32_t end, int level) {
+	int32_t amp = levels[level];
+
+	if (FSettings.soundq >= 1) {
+		amp = GetExpOutput(SND_S5B, amp);
+		for (; pos < end; pos++)
+			WaveHi[pos] += amp;
+	} else if (pos < end) {
+		int32_t last = end >> 4;
+		int32_t i = pos >> 4;
+
+		amp = GetExpOutput(SND_S5B, (amp + 8) >> 4);
+		if (i == last) {
+			Wave[i] += amp * (end - pos);
+			return;
 		}
-		dcount[x] = dc;
-		vcount[x] = vc;
+		Wave[i] += amp * (16 - (pos & 15));
+		while (++i < last)
+			Wave[i] += amp << 4;
+		if (end & 15)
+			Wave[i] += amp * (end & 15);
 	}
 }
 
-static void DoAYSQHQ(int x) {
-	uint32_t V;
-	int32_t freq = ((sreg[x << 1] | ((sreg[(x << 1) + 1] & 15) << 8)) + 1) << 4;
-	int32_t amp = GetExpOutput(SND_S5B, levels[sreg[0x8 + x] & 15] << 4);
+static void AYChannel(int x, int32_t end) {
+	int32_t tone = aytime + vcount[x];
+	int32_t noise_time = aytime + noisecount;
+	int32_t env_time = aytime + envcount;
+	int32_t pos = CAYBC[0];
+	int32_t period = TonePeriod(x);
+	uint32_t bits = noise;
+	int env = envpos;
+	int by_env = sreg[8 + x] & BY_ENVELOPE;
+	int tone_off = (sreg[7] >> x) & 1;
+	int noise_off = (sreg[7] >> (3 + x)) & 1;
+	int phase = dcount[x] & 1;
+	int level = by_env ? EnvLevel(env) : (((sreg[8 + x] & 15) << 1) + 1);
+	int now, last;
 
-	if (!(sreg[0x7] & (1 << x))) {
-		for (V = CAYBC[x]; V < SOUNDTS; V++) {
-			if (dcount[x] & 1)
-				WaveHi[V] += amp;
-			vcount[x]--;
-			if (vcount[x] <= 0) {
-				dcount[x] ^= 1;
-				vcount[x] = freq;
-			}
+	if (!(sreg[8 + x] & 31) || (tone_off && noise_off && !by_env)) {
+		/* nothing changes but the phase */
+		int32_t count = 0;
+
+		if (tone < end)
+			count = (end - tone + period - 1) / period;
+		if (level > 1)
+			AYFill(pos, AYPos(end), level);
+		dcount[x] = phase ^ (count & 1);
+		vcount[x] = tone + count * period - end;
+		return;
+	}
+
+	last = ((phase | tone_off) & (bits | noise_off) & 1) ? level : 0;
+	for (;;) {
+		int32_t time = tone;
+
+		if (!noise_off && noise_time < time)
+			time = noise_time;
+		if (by_env && env_time < time)
+			time = env_time;
+		if (time >= end)
+			break;
+		if (time == tone) {
+			phase ^= 1;
+			tone += period;
+		}
+		if (time == noise_time) {
+			bits = NOISE_STEP(bits);
+			noise_time += NoisePeriod();
+		}
+		if (time == env_time) {
+			env = EnvNext(env, 1);
+			env_time += EnvPeriod();
+			if (by_env)
+				level = EnvLevel(env);
+		}
+		now = ((phase | tone_off) & (bits | noise_off) & 1) ? level : 0;
+		if (now != last) {
+			int32_t to = AYPos(time);
+
+			if (last > 1)
+				AYFill(pos, to, last);
+			pos = to;
+			last = now;
 		}
 	}
-	CAYBC[x] = SOUNDTS;
+	if (last > 1)
+		AYFill(pos, AYPos(end), last);
+	dcount[x] = phase;
+	vcount[x] = tone - end;
 }
 
-static void DoAYSQ1(void) {
-	DoAYSQ(0);
+static int NoiseHeard(void) {
+	int x;
+
+	for (x = 0; x < 3; x++)
+		if (!((sreg[7] >> (3 + x)) & 1) && (sreg[8 + x] & 31))
+			return 1;
+	return 0;
 }
 
-static void DoAYSQ2(void) {
-	DoAYSQ(1);
+static void AYRun(void) {
+	int32_t end = SOUNDTS;
+	int32_t length = end - aytime;
+	int x;
+
+	if (!FSettings.SndRate || length <= 0)
+		return;
+
+	for (x = 0; x < 3; x++)
+		AYChannel(x, end);
+
+	envcount -= length;
+	if (envcount < 0) {
+		int32_t period = EnvPeriod();
+		int32_t count = (period - 1 - envcount) / period;
+
+		envpos = EnvNext(envpos, count);
+		envcount += count * period;
+	}
+	noisecount -= length;
+	if (noisecount < 0) {
+		int32_t period = NoisePeriod();
+
+		if (!NoiseHeard())	/* nobody can tell which bits were left out */
+			noisecount += (period - 1 - noisecount) / period * period;
+		else
+			for (; noisecount < 0; noisecount += period)
+				noise = NOISE_STEP(noise);
+	}
+	aytime = end;
+	CAYBC[0] = CAYBC[1] = CAYBC[2] = AYPos(end);
 }
 
-static void DoAYSQ3(void) {
-	DoAYSQ(2);
-}
-
-static void DoAYSQ1HQ(void) {
-	DoAYSQHQ(0);
-}
-
-static void DoAYSQ2HQ(void) {
-	DoAYSQHQ(1);
-}
-
-static void DoAYSQ3HQ(void) {
-	DoAYSQHQ(2);
+/* Also when states are loaded, in low quality as well */
+static void AYHiSync(int32_t pos) {
+	CAYBC[0] = CAYBC[1] = CAYBC[2] = pos;
+	aytime = (FSettings.soundq >= 1) ? pos : (int32_t)((soundtsinc * (uint32_t)pos) >> 16);
 }
 
 static void AYSound(int Count) {
-	int x;
-	DoAYSQ1();
-	DoAYSQ2();
-	DoAYSQ3();
-	for (x = 0; x < 3; x++)
-		CAYBC[x] = Count;
+	AYRun();
+	AYHiSync(Count);
 }
 
-static void AYSoundHQ(void) {
-	DoAYSQ1HQ();
-	DoAYSQ2HQ();
-	DoAYSQ3HQ();
+static void AYFillOn(void) {
+	GameExpSound.Fill = AYSound;
+	GameExpSound.HiFill = AYRun;
 }
 
-static void AYHiSync(int32_t ts) {
-	int x;
+/* A period that is changed counts from where the last one began. */
+static void AYNewCount(int32_t *count, int32_t from, int32_t to) {
+	*count += to - from;
+	if (*count < 0)
+		*count = 0;
+}
 
-	for (x = 0; x < 3; x++)
-		CAYBC[x] = ts;
+static DECLFW(M69SWrite0) {
+	sndcmd = V;
+}
+
+static DECLFW(M69SWrite1) {
+	int32_t from;
+
+	if (sndcmd >= 14)
+		return;
+	AYFillOn();
+	AYRun();
+	switch (sndcmd) {
+	case 0: case 1: case 2: case 3: case 4: case 5:
+		from = TonePeriod(sndcmd >> 1);
+		sreg[sndcmd] = V;
+		AYNewCount(&vcount[sndcmd >> 1], from, TonePeriod(sndcmd >> 1));
+		break;
+	case 6:
+		from = NoisePeriod();
+		sreg[6] = V;
+		AYNewCount(&noisecount, from, NoisePeriod());
+		break;
+	case 0xB: case 0xC:
+		from = EnvPeriod();
+		sreg[sndcmd] = V;
+		AYNewCount(&envcount, from, EnvPeriod());
+		break;
+	case 0xD:
+		sreg[0xD] = V;
+		envpos = 0;
+		envcount = EnvPeriod();
+		break;
+	default:
+		sreg[sndcmd] = V;
+		break;
+	}
 }
 
 static void Mapper69_ESI(void) {
 	GameExpSound.RChange = Mapper69_ESI;
 	GameExpSound.HiSync = AYHiSync;
+	memset(CAYBC, 0, sizeof(CAYBC));
+	aytime = 0;
+}
+
+static void AYPower(void) {
+	sndcmd = 0;
+	memset(sreg, 0, sizeof(sreg));
 	memset(dcount, 0, sizeof(dcount));
 	memset(vcount, 0, sizeof(vcount));
-	memset(CAYBC, 0, sizeof(CAYBC));
-	if (FSettings.SndRate) {
-		if (FSettings.soundq >= 1) {
-			sfun[0] = DoAYSQ1HQ;
-			sfun[1] = DoAYSQ2HQ;
-			sfun[2] = DoAYSQ3HQ;
-		} else {
-			sfun[0] = DoAYSQ1;
-			sfun[1] = DoAYSQ2;
-			sfun[2] = DoAYSQ3;
-		}
-	} else
-		memset(sfun, 0, sizeof(sfun));
+	noise = 1;
+	noisecount = envcount = 0;
+	envpos = 0;
 }
 
 /* SUNSOFT-5/FME-7 Sound */
 
 static void M69Power(void) {
-	cmdreg = sndcmd = mirr = 0;
+	cmdreg = mirr = 0;
 	memset(preg, 0, sizeof(preg));
 	memset(creg, 0, sizeof(creg));
-	memset(sreg, 0, sizeof(sreg));
+	AYPower();
 	IRQCount = 0xFFFF;
 	IRQa = 0;
 	Sync();
@@ -328,13 +455,28 @@ static int32_t M69IRQAhead(void) {
 
 static void SoundRestore(int version) {
 	int x;
-	if (sndcmd >= 14) sndcmd = 0;	/* sreg[] has 14 entries */
+
 	for (x = 0; x < 3; x++) {
-		dcount[x] &= 0x1F;
-		/* Low quality counts in finer steps. */
-		if (vcount[x] < 0 || (FSettings.soundq >= 1 && vcount[x] > (4096 << 4)))
+		dcount[x] &= 1;
+		/* Low quality once counted in finer steps. */
+		if (vcount[x] < 0 || vcount[x] > TonePeriod(x))
 			vcount[x] = 0;
 	}
+	noise &= 0x1FFFF;
+	if (!noise)
+		noise = 1;
+	if (noisecount < 0 || noisecount > NoisePeriod())
+		noisecount = 0;
+	if (envcount < 0 || envcount > EnvPeriod())
+		envcount = 0;
+	envpos &= ENV_RAMP * 2 - 1;
+
+	x = CAYBC[0];
+	if (x < 0 || x > (FSettings.soundq >= 1 ? 0xFFFF : 15))
+		x = 0;
+	AYHiSync(x);
+	if (sreg[8] | sreg[9] | sreg[10])
+		AYFillOn();
 }
 
 static void StateRestore(int version) {
@@ -362,8 +504,7 @@ void Mapper69_Init(CartInfo *info) {
 }
 
 void NSFAY_Init(void) {
-	sndcmd = 0;
-	memset(sreg, 0, sizeof(sreg));
+	AYPower();
 	GameStateRestore = SoundRestore;
 	SetWriteHandler(0xC000, 0xDFFF, M69SWrite0);
 	SetWriteHandler(0xE000, 0xFFFF, M69SWrite1);
