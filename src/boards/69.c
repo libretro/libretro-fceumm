@@ -104,6 +104,7 @@ static uint32_t noise;		/* shift register of 17 bits */
 static int32_t noisecount;
 static int32_t envcount;
 static uint8_t envpos;		/* steps since the shape was written, of 64 at most */
+static int32_t middle;		/* that the amplifier has found of steady levels, << 12 */
 
 /* Where the sound has got to, in cycles and in what is written: cycles too, or
  * sixteenths of samples in low quality. It's one for all, kept thrice for the
@@ -136,6 +137,7 @@ static SFORMAT SStateRegs[] =
 	{ &noisecount, 4 | FCEUSTATE_RLSB, "NCNT" },
 	{ &envcount, 4 | FCEUSTATE_RLSB, "ECNT" },
 	{ &envpos, 1, "EPOS" },
+	{ &middle, 4 | FCEUSTATE_RLSB, "MIDL" },
 
 	{ 0 }
 };
@@ -148,6 +150,18 @@ static const uint16_t levels[32] = {
 	 110,  131,  156,  185,  220,  262,  311,  370,
 	 440,  523,  622,  740,  880, 1047, 1245, 1480,
 	1760, 2093, 2489, 2960, 3520, 4186, 4978, 5920
+};
+
+/* The amplifier after the three is linear up to a swing as of volume 13 and gives
+ * ever less above. By measurements of 27 mixes at 1.1 kHz, which this fits within
+ * 0.6 dB, and within 0.4 from volume 11 up. Entries are what half a swing loses, for
+ * swings from BEND_FROM in steps of 1024. */
+#define BEND_FROM	2960
+#define BEND_COUNT	26
+static const int16_t bends[BEND_COUNT] = {
+	    0,    63,   211,   454,   768,  1127,  1515,  1921,  2339,  2765,
+	 3198,  3636,  4079,  4525,  4974,  5427,  5881,  6338,  6797,  7258,
+	 7720,  8185,  8650,  9117,  9585, 10054
 };
 
 #define BY_ENVELOPE	0x10
@@ -202,9 +216,7 @@ static int32_t AYPos(int32_t time) {
 	return ((uint32_t)time << 16) / soundtsinc;
 }
 
-static void AYFill(int32_t pos, int32_t end, int level) {
-	int32_t amp = levels[level];
-
+static void AYFill(int32_t pos, int32_t end, int32_t amp) {
 	if (FSettings.soundq >= 1) {
 		amp = GetExpOutput(SND_S5B, amp);
 		for (; pos < end; pos++)
@@ -248,7 +260,7 @@ static void AYChannel(int x, int32_t end) {
 		if (tone < end)
 			count = (end - tone + period - 1) / period;
 		if (level > 1)
-			AYFill(pos, AYPos(end), level);
+			AYFill(pos, AYPos(end), levels[level]);
 		dcount[x] = phase ^ (count & 1);
 		vcount[x] = tone + count * period - end;
 		return;
@@ -283,15 +295,142 @@ static void AYChannel(int x, int32_t end) {
 			int32_t to = AYPos(time);
 
 			if (last > 1)
-				AYFill(pos, to, last);
+				AYFill(pos, to, levels[last]);
 			pos = to;
 			last = now;
 		}
 	}
 	if (last > 1)
-		AYFill(pos, AYPos(end), last);
+		AYFill(pos, AYPos(end), levels[last]);
 	dcount[x] = phase;
 	vcount[x] = tone - end;
+}
+
+/* What the amplifier adds at x, which is how far the mix is from its middle */
+static int32_t AYBend(int32_t x) {
+	int32_t swing = (x < 0 ? -x : x) * 2 - BEND_FROM;
+	int32_t i, y;
+
+	if (swing <= 0)
+		return 0;
+	i = swing >> 10;
+	if (i > BEND_COUNT - 2) {
+		i = BEND_COUNT - 2;
+		swing = (BEND_COUNT - 1) << 10;
+	}
+	y = bends[i] + (((bends[i + 1] - bends[i]) * (swing - (i << 10))) >> 10);
+	return x < 0 ? y : -y;
+}
+
+/* If the envelope goes on, and not just holds */
+static int EnvMoves(void) {
+	return (sreg[0xD] & 9) == 8 || envpos < ENV_RAMP;
+}
+
+/* If a channel has neither tone, noise nor an envelope that moves */
+static int AYIsSteady(int x) {
+	return ((sreg[7] >> x) & 9) == 9 && (!(sreg[8 + x] & BY_ENVELOPE) || !EnvMoves());
+}
+
+/* Of all that are so */
+static int32_t SteadyLevel(void) {
+	int32_t sum = 0;
+	int x;
+
+	for (x = 0; x < 3; x++)
+		if (AYIsSteady(x))
+			sum += levels[(sreg[8 + x] & BY_ENVELOPE) ? EnvLevel(envpos) : (((sreg[8 + x] & 15) << 1) + 1)];
+	return sum;
+}
+
+/* If together they can go to where the amplifier isn't linear. off is how far steady
+ * channels are from their middle. */
+static int AYIsLoud(int32_t off) {
+	int32_t swing = (off < 0 ? -off : off) * 2;
+	int x;
+
+	for (x = 0; x < 3; x++) {
+		if (AYIsSteady(x))
+			continue;
+		if (sreg[8 + x] & BY_ENVELOPE)
+			swing += levels[EnvMoves() ? (ENV_RAMP - 1) : EnvLevel(envpos)];
+		else
+			swing += levels[((sreg[8 + x] & 15) << 1) + 1];
+	}
+	return swing > BEND_FROM;
+}
+
+/* All channels at once, through the amplifier. A square is around 0 for it. */
+static void AYLoud(int32_t end, int32_t off) {
+	int32_t tones[3], periods[3];
+	int32_t noise_time = aytime + noisecount;
+	int32_t env_time = aytime + envcount;
+	int32_t env_middle = EnvMoves() ? (levels[ENV_RAMP - 1] / 5) : 0;
+	int32_t pos = CAYBC[0];
+	uint32_t bits = noise;
+	int env = envpos;
+	int with_noise = 0, with_env = 0;
+	int x;
+
+	for (x = 0; x < 3; x++) {
+		tones[x] = aytime + vcount[x];
+		periods[x] = TonePeriod(x);
+		if (sreg[8 + x] & 31) {
+			with_noise |= !((sreg[7] >> (3 + x)) & 1);
+			with_env |= sreg[8 + x] & BY_ENVELOPE;
+		}
+	}
+
+	for (;;) {
+		int32_t mid = off, sum = 0, time, to;
+
+		for (x = 0; x < 3; x++) {
+			int vol = sreg[8 + x];
+			int tone_off = (sreg[7] >> x) & 1;
+			int noise_off = (sreg[7] >> (3 + x)) & 1;
+			int32_t level = levels[(vol & BY_ENVELOPE) ? EnvLevel(env) : (((vol & 15) << 1) + 1)];
+			int32_t amp = ((dcount[x] | tone_off) & (bits | noise_off) & 1) ? level : 0;
+
+			if (!(tone_off & noise_off))
+				mid += amp - (level >> (2 - tone_off - noise_off));
+			else if ((vol & BY_ENVELOPE) && env_middle)
+				mid += amp - env_middle;
+			sum += amp;
+		}
+		sum += AYBend(mid);
+
+		time = (tones[0] < tones[1]) ? tones[0] : tones[1];
+		if (tones[2] < time)
+			time = tones[2];
+		if (with_noise && noise_time < time)
+			time = noise_time;
+		if (with_env && env_time < time)
+			time = env_time;
+
+		to = AYPos((time < end) ? time : end);
+		if (sum)
+			AYFill(pos, to, sum);
+		pos = to;
+		if (time >= end)
+			break;
+
+		for (x = 0; x < 3; x++)
+			if (time == tones[x]) {
+				dcount[x] ^= 1;
+				tones[x] += periods[x];
+			}
+		if (time == noise_time) {
+			bits = NOISE_STEP(bits);
+			noise_time += NoisePeriod();
+		}
+		if (time == env_time) {
+			env = EnvNext(env, 1);
+			env_time += EnvPeriod();
+		}
+	}
+
+	for (x = 0; x < 3; x++)
+		vcount[x] = tones[x] - end;
 }
 
 static int NoiseHeard(void) {
@@ -306,13 +445,23 @@ static int NoiseHeard(void) {
 static void AYRun(void) {
 	int32_t end = SOUNDTS;
 	int32_t length = end - aytime;
+	int32_t steady, off;
 	int x;
 
 	if (!FSettings.SndRate || length <= 0)
 		return;
 
-	for (x = 0; x < 3; x++)
-		AYChannel(x, end);
+	/* What gets to the amplifier has no DC: levels that are written to a steady
+	 * channel are around where they were in the last 8 ms. */
+	steady = SteadyLevel();
+	off = steady - (middle >> 12);
+	middle += ((steady << 12) - middle) / (length + 14240) * length;
+
+	if (AYIsLoud(off))
+		AYLoud(end, off);
+	else
+		for (x = 0; x < 3; x++)
+			AYChannel(x, end);
 
 	envcount -= length;
 	if (envcount < 0) {
@@ -412,6 +561,7 @@ static void AYPower(void) {
 	noise = 1;
 	noisecount = envcount = 0;
 	envpos = 0;
+	middle = 0;
 }
 
 /* SUNSOFT-5/FME-7 Sound */
@@ -470,6 +620,8 @@ static void SoundRestore(int version) {
 	if (envcount < 0 || envcount > EnvPeriod())
 		envcount = 0;
 	envpos &= ENV_RAMP * 2 - 1;
+	if (middle < 0 || middle > (5920 * 3) << 12)
+		middle = 0;
 
 	x = CAYBC[0];
 	if (x < 0 || x > (FSettings.soundq >= 1 ? 0xFFFF : 15))

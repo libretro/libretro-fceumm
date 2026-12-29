@@ -2549,7 +2549,7 @@ static void vrc7(unsigned reg, unsigned data)
 
 static void levels_code(void)
 {
-   unsigned loop;
+   unsigned loop, i;
    store(0x4017, 0x40);
    store(0x4001, 0x08);
    store(0x4005, 0x08);
@@ -2635,6 +2635,21 @@ static void levels_code(void)
          vrc7(0x20, 0x19);
          break;
    }
+   if (level_kind == 24)                        /* all three go to 15 and back */
+   {
+      store(0xC000, 0x07);
+      store(0xE000, 0x3F);
+      loop = CODE + pc;
+      for (i = 0; i < 6; i++)
+      {
+         store(0xC000, 0x08 + i % 3);
+         store(0xE000, i < 3 ? 0x0F : 0x00);
+         if (i % 3 == 2)
+            wait_cycles(850);
+      }
+      op_abs(0x4C, loop);
+      return;
+   }
    if (level_kind > 14)                         /* Sunsoft's noise and envelopes */
    {
       static const unsigned char regs[9][6] = { /* $00, $06, $07, $08, $0B, $0D */
@@ -2671,7 +2686,7 @@ static void levels_code(void)
 static void test_levels(void)
 {
 #define LEVEL(name, mapper, submapper) { name, mapper, submapper, 2, 1, { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 }
-   static const case_t cases[24] = {
+   static const case_t cases[25] = {
       LEVEL("levels: a square at 15", 0, -1),
       LEVEL("levels: two of them", 0, -1),
       LEVEL("levels: a square at 1", 0, -1),
@@ -2695,18 +2710,19 @@ static void test_levels(void)
       LEVEL("levels: Sunsoft's envelope that holds high", 69, -1),
       LEVEL("levels: Sunsoft's envelope that holds low", 69, -1),
       LEVEL("levels: Sunsoft's with neither tone nor noise", 69, -1),
-      LEVEL("levels: Sunsoft's register that isn't there", 69, -1)
+      LEVEL("levels: Sunsoft's register that isn't there", 69, -1),
+      LEVEL("levels: Sunsoft's amplifier with all it can get", 69, -1)
    };
 #undef LEVEL
    /* by the formulas of the DACs, and then as they were measured */
-   static const double expected[24] = {
-      1.0, 1.732, 0.078, 2.905, 1.05, 0.96, 0.86, 2.44, 4.27, 6.84, 8.5, 1.71, 6.84, 0.0, 3.5,
-      0.83, 0.64, 0.98, 1.0, 0.0, 2.44, 0.0, 0.0, 0.86
+   static const double expected[25] = {
+      1.0, 1.732, 0.078, 2.905, 1.05, 0.96, 0.86, 2.10, 4.27, 6.84, 8.5, 1.71, 6.84, 0.0, 3.5,
+      0.83, 0.64, 0.87, 0.89, 0.0, 2.10, 0.0, 0.0, 0.86, 3.02
    };
    double first = 1.0, turns = 0;
    unsigned i;
    own_code = levels_code;
-   for (level_kind = 0; level_kind < 24; level_kind++)
+   for (level_kind = 0; level_kind < 25; level_kind++)
    {
       double level, margin;
       int ok = play(&cases[level_kind]);
