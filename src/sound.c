@@ -1181,7 +1181,9 @@ int FlushEmulateSound(void) {
 
 		for (x = sound_timestamp; x; x--) {
 			uint32_t b = *tmpo;
-			*tmpo = (b & 65535) + wl2((b >> 16) & 255) + wlookup1[(b >> 24) & 31];
+			int32_t other = (int16_t)(b & 65535);	/* of the cartridge */
+			b -= (uint32_t)other;
+			*tmpo = other + wl2((b >> 16) & 255) + wlookup1[(b >> 24) & 31];
 			tmpo++;
 		}
 

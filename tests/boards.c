@@ -2532,6 +2532,14 @@ static void test_regions(void)
 
 static int level_kind;
 
+static void vrc7(unsigned reg, unsigned data)
+{
+   store(0x9010, reg);
+   wait_cycles(40);
+   store(0x9030, data);
+   wait_cycles(60);
+}
+
 static void levels_code(void)
 {
    unsigned loop;
@@ -2578,30 +2586,80 @@ static void levels_code(void)
          store(0xC000, 0x08);
          store(0xE000, level_kind == 6 ? 12 : 15);
          break;
+      case 8:                                   /* one channel of Namco's, on each board */
+      case 9:
+      case 10:
+      case 11:                                  /* and with three more that are silent */
+      case 12:                                  /* and with a wave of 240 */
+      case 13:                                  /* and turned off */
+         store(0xE000, level_kind == 13 ? 0x40 : 0x00);
+         store(0xF800, 0x80);
+         op(0xA2, 0x80);
+         op(0xA9, 0x00);
+         op_abs(0x8D, 0x4800);
+         code[pc++] = 0xCA;
+         op(0xD0, 0xFA);
+         for (loop = 0; loop < 128; loop++)
+            if (loop < 4 || (level_kind == 12 && loop < 60))
+            {
+               store(0xF800, loop);
+               store(0x4800, 0xFF);
+            }
+         store(0xF800, 0x7A);
+         store(0x4800, level_kind == 12 ? 0xFF : 0x20);
+         store(0xF800, 0x7C);
+         store(0x4800, level_kind == 12 ? 0x10 : 0xF0);
+         store(0xF800, 0x7F);
+         store(0x4800, level_kind == 11 ? 0x3F : 0x0F);
+         break;
+      case 14:                                  /* VRC7, with an instrument like a square */
+         store(0xE000, 0x40);
+         store(0xE000, 0x00);
+         vrc7(0x00, 0x22);
+         vrc7(0x01, 0x21);
+         vrc7(0x02, 0x20);
+         vrc7(0x03, 0x07);
+         vrc7(0x04, 0xF0);
+         vrc7(0x05, 0xF0);
+         vrc7(0x06, 0x0F);
+         vrc7(0x07, 0x0F);
+         vrc7(0x30, 0x00);
+         vrc7(0x10, 0x22);
+         vrc7(0x20, 0x19);
+         break;
    }
    op_abs(0x4C, CODE + pc);
 }
 
 static void test_levels(void)
 {
-#define LEVEL(name, mapper) { name, mapper, -1, 2, 1, { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 }
-   static const case_t cases[8] = {
-      LEVEL("levels: a square at 15", 0),
-      LEVEL("levels: two of them", 0),
-      LEVEL("levels: a square at 1", 0),
-      LEVEL("levels: the DMC", 0),
-      LEVEL("levels: a square of the MMC5", 5),
-      LEVEL("levels: a square of the VRC6", 24),
-      LEVEL("levels: Sunsoft's at 12", 69),
-      LEVEL("levels: Sunsoft's at 15", 69)
+#define LEVEL(name, mapper, submapper) { name, mapper, submapper, 2, 1, { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 }
+   static const case_t cases[15] = {
+      LEVEL("levels: a square at 15", 0, -1),
+      LEVEL("levels: two of them", 0, -1),
+      LEVEL("levels: a square at 1", 0, -1),
+      LEVEL("levels: the DMC", 0, -1),
+      LEVEL("levels: a square of the MMC5", 5, -1),
+      LEVEL("levels: a square of the VRC6", 24, -1),
+      LEVEL("levels: Sunsoft's at 12", 69, -1),
+      LEVEL("levels: Sunsoft's at 15", 69, -1),
+      LEVEL("levels: Namco's on the first kind of board", 19, 3),
+      LEVEL("levels: Namco's on an unknown board", 19, -1),
+      LEVEL("levels: Namco's on the last kind of board", 19, 5),
+      LEVEL("levels: Namco's with four channels", 19, -1),
+      LEVEL("levels: Namco's with a long wave", 19, -1),
+      LEVEL("levels: Namco's turned off", 19, -1),
+      LEVEL("levels: a loud channel of the VRC7", 85, -1)
    };
 #undef LEVEL
    /* by the formulas of the DACs, and then as they were measured */
-   static const double expected[8] = { 1.0, 1.732, 0.078, 2.905, 1.05, 0.96, 0.86, 2.44 };
+   static const double expected[15] = {
+      1.0, 1.732, 0.078, 2.905, 1.05, 0.96, 0.86, 2.44, 4.27, 6.84, 8.5, 1.71, 6.84, 0.0, 3.5
+   };
    double first = 1.0;
    unsigned i;
    own_code = levels_code;
-   for (level_kind = 0; level_kind < 8; level_kind++)
+   for (level_kind = 0; level_kind < 15; level_kind++)
    {
       double level, margin;
       int ok = play(&cases[level_kind]);

@@ -57,7 +57,8 @@ static void VRC7Mix(int32_t *buf, int32_t len, int shift) {
 	int v;
 	if (!VRC7Sound || len <= 0)
 		return;
-	v = FSettings.ExpVolume[SND_VRC7];
+	/* 11 dB above a square of the APU, as was measured */
+	v = FSettings.ExpVolume[SND_VRC7] * 297 / 256;
 	if (v == 0)
 		return;
 	if (v == 256) {

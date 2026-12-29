@@ -53,6 +53,12 @@ static void SyncHQ(int32_t ts);
 
 static int is210;	/* Lesser mapper. */
 
+/* Of the sound chip on its board. Next to a square of the APU, one channel alone was
+ * measured as 11 to 13 dB louder, 16 to 17 or 18 to 19.5. Submappers 3 to 5 say which it
+ * is, and the one in the middle is taken if nothing does. */
+static int32_t level;
+#define LEVEL_USUAL 74
+
 static uint8_t PRG[3];
 static uint8_t CHR[8];
 static uint8_t CHRMap[8];	/* the CHR bank each slot has mapped */
@@ -163,10 +169,7 @@ static void FixCache(int a, int V) {
 		/* fix be like in https://github.com/SourMesen/Mesen/blob/cda0a0bdcb5525480784f4b8c71de6fc7273b570/Core/Namco163Audio.h#L61 */
 		LengthCache[w] = 256 - (V & 0xFC);
 		break;
-	/* (V & 0xF) is 0..15; 15 * 576716 = 8650740 fits an int32 exactly, so
-	 * the old (double) multiply produced an integer result anyway - compute
-	 * it directly to keep this audio TU free of floating point. */
-	case 0x07: EnvCache[w] = (uint32_t)(V & 0xF) * 576716; break;
+	case 0x07: EnvCache[w] = V & 0xF; break;
 	}
 }
 
@@ -199,6 +202,8 @@ static DECLFW(Mapper19_write) {
 			X6502_IRQEnd(FCEU_IQEXT);
 			break;
 		case 0xE000:
+			if (((gorko ^ V) & 0x40) && FSettings.SndRate && GameExpSound.Fill)
+				NamcoSoundHack();
 			gorko = V & 0xC0;
 			PRG[0] = V & 0x3F;
 			SyncPRG();
@@ -284,38 +289,43 @@ static void SyncHQ(int32_t ts) {
 	...?
 */
 
-static INLINE uint32_t FetchDuff(uint32_t P, uint32_t envelope) {
-	uint32_t duff;
-	duff = IRAM[((IRAM[0x46 + (P << 3)] + (PlayIndex[P] >> TOINDEX)) & 0xFF) >> 1];
-	if ((IRAM[0x46 + (P << 3)] + (PlayIndex[P] >> TOINDEX)) & 1)
+/* What a channel gives, in the units of the high quality, where it is added twice a
+ * cycle in halves. Channels take turns at the
+ * output, which has only one of them at a time, so each is as loud as its share. Samples
+ * are to both sides of 8. */
+static INLINE int32_t FetchDuff(uint32_t P, uint32_t at, int32_t channels) {
+	int32_t duff;
+	at = (IRAM[0x46 + (P << 3)] + at) & 0xFF;
+	duff = IRAM[at >> 1];
+	if (at & 1)
 		duff >>= 4;
-	duff &= 0xF;
-	duff = (duff * envelope) >> 16;
-	return(duff);
+	return ((duff & 0xF) - 8) * (int32_t)EnvCache[P] * level / channels;
 }
 
 static void DoNamcoSoundHQ(void) {
 	int32_t P, V;
-	int32_t cyclesuck = (((IRAM[0x7F] >> 4) & 7) + 1) * 15;
+	int32_t channels = ((IRAM[0x7F] >> 4) & 7) + 1;
+	int32_t cyclesuck = channels * 15;
+	int const off = !is210 && (gorko & 0x40);
 
 	for (P = 7; P >= (7 - ((IRAM[0x7F] >> 4) & 7)); P--) {
-		if ((IRAM[0x44 + (P << 3)] & 0xE0) && (IRAM[0x47 + (P << 3)] & 0xF)) {
+		if (!off && (IRAM[0x47 + (P << 3)] & 0xF)) {
 			uint32_t freq;
 			int32_t vco;
-			uint32_t duff2, lengo, envelope;
+			uint32_t lengo;
+			int32_t duff2;
 
 			vco = vcount[P];
 			freq = FreqCache[P];
-			envelope = EnvCache[P];
 			lengo = LengthCache[P];
 
-			duff2 = GetExpOutput(SND_N163, FetchDuff(P, envelope));
+			duff2 = GetExpOutput(SND_N163, FetchDuff(P, PlayIndex[P] >> TOINDEX, channels)) / 2;
 			for (V = CVBC << 1; V < (int)SOUNDTS << 1; V++) {
 				WaveHi[V >> 1] += duff2;
 				if (!vco) {
 					PlayIndex[P] += freq;
 					while ((PlayIndex[P] >> TOINDEX) >= lengo) PlayIndex[P] -= lengo << TOINDEX;
-					duff2 = GetExpOutput(SND_N163, FetchDuff(P, envelope));
+					duff2 = GetExpOutput(SND_N163, FetchDuff(P, PlayIndex[P] >> TOINDEX, channels)) / 2;
 					vco = cyclesuck;
 				}
 				vco--;
@@ -329,23 +339,24 @@ static void DoNamcoSoundHQ(void) {
 
 static void DoNamcoSound(int32_t *WaveBuf, int Count) {
 	int P, V;
+	int32_t const channels = ((IRAM[0x7F] >> 4) & 7) + 1;
+	int const off = !is210 && (gorko & 0x40);
 	for (P = 7; P >= 7 - ((IRAM[0x7F] >> 4) & 7); P--) {
-		if ((IRAM[0x44 + (P << 3)] & 0xE0) && (IRAM[0x47 + (P << 3)] & 0xF)) {
+		if (!off && (IRAM[0x47 + (P << 3)] & 0xF)) {
 			int32_t inc;
 			uint32_t freq;
 			int32_t vco;
-			uint32_t duff, duff2, lengo, envelope;
+			uint32_t lengo;
+			int32_t duff2;
 
 			vco = vcount[P];
 			freq = FreqCache[P];
-			envelope = EnvCache[P];
 			lengo = LengthCache[P];
 
 			if (!freq)
 				continue;
 
 			{
-				int c = ((IRAM[0x7F] >> 4) & 7) + 1;
 				/* inc = (SndRate<<15) / (freq * 21477272 / (0x400000 * c * 45))
 				 *     = (SndRate * 2^37 * c * 45) / (freq * 21477272), in exact
 				 * 64-bit integer math. SndRate<=96000 so SndRate<<37 (<=1.3e16)
@@ -355,26 +366,18 @@ static void DoNamcoSound(int32_t *WaveBuf, int Count) {
 				 * divergence is at frequencies so low that inc overflows int32,
 				 * which was undefined behaviour in the double cast anyway and is
 				 * never reached by real N163 audio. No floating point. */
-				inc = (int32_t)((((uint64_t)FSettings.SndRate << 37) * (uint64_t)(c * 45)) /
+				inc = (int32_t)((((uint64_t)FSettings.SndRate << 37) * (uint64_t)(channels * 45)) /
 						((uint64_t)freq * 21477272ULL));
 			}
 
-			duff = IRAM[(((IRAM[0x46 + (P << 3)] + PlayIndex[P]) & 0xFF) >> 1)];
-			if ((IRAM[0x46 + (P << 3)] + PlayIndex[P]) & 1)
-				duff >>= 4;
-			duff &= 0xF;
-			duff2 = GetExpOutput(SND_N163, (duff * envelope) >> 19);
+			duff2 = GetExpOutput(SND_N163, FetchDuff(P, PlayIndex[P], channels)) / 16;
 			for (V = 0; V < Count * 16; V++) {
 				if (vco >= inc) {
 					PlayIndex[P]++;
 					if (PlayIndex[P] >= lengo)
 						PlayIndex[P] = 0;
 					vco = (int32_t)((uint32_t)vco - (uint32_t)inc);
-					duff = IRAM[(((IRAM[0x46 + (P << 3)] + PlayIndex[P]) & 0xFF) >> 1)];
-					if ((IRAM[0x46 + (P << 3)] + PlayIndex[P]) & 1)
-						duff >>= 4;
-					duff &= 0xF;
-					duff2 = GetExpOutput(SND_N163, (duff * envelope) >> 19);
+					duff2 = GetExpOutput(SND_N163, FetchDuff(P, PlayIndex[P], channels)) / 16;
 				}
 				WaveBuf[V >> 4] += duff2;
 				vco = (int32_t)((uint32_t)vco + 0x8000);
@@ -416,6 +419,8 @@ void Mapper19_ESI(void) {
 }
 
 void NSFN106_Init(void) {
+	level = LEVEL_USUAL;
+	gorko = 0;
 	SetWriteHandler(0xf800, 0xffff, Mapper19_write);
 	SetWriteHandler(0x4800, 0x4fff, Mapper19_write);
 	SetReadHandler(0x4800, 0x4fff, Namco_Read4800);
@@ -474,6 +479,7 @@ void Mapper19_Init(CartInfo *info) {
 	/* These outlive a game, and may be its save. */
 	memset(WRAM, 0, sizeof(WRAM));
 	is210 = 0;
+	level = (info->submapper == 2) ? 0 : (info->submapper == 3) ? 46 : (info->submapper == 5) ? 92 : LEVEL_USUAL;
 	battery = info->battery;
 	info->Power = N106_Power;
 
@@ -511,6 +517,7 @@ void Mapper210_Init(CartInfo *info) {
 		info->SaveGameLen[0] = WRAM_SIZE;
 	}
 	is210 = 1;
+	level = LEVEL_USUAL;
 	GameStateRestore = Mapper210_StateRestore;
 	info->Power = N106_Power;
 	GameExpSound.RChange = M19SC;
