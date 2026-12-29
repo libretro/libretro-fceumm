@@ -45,11 +45,9 @@ static uint8_t dopol;
 static uint8_t gorfus;
 static uint8_t gorko;
 
-static void NamcoSound(int Count);
-static void NamcoSoundHack(void);
-static void DoNamcoSound(int32_t *WaveBuf, int Count);
-static void DoNamcoSoundHQ(void);
-static void SyncHQ(int32_t ts);
+static void NamcoFillOn(void);
+static void NamcoRun(void);
+static void NewTurns(void);
 
 static int is210;	/* Lesser mapper. */
 
@@ -103,11 +101,20 @@ static void FP_FASTAPASS(1) NamcoIRQHook(int a) {
 	}
 }
 
+/* It doesn't go on from the last one. */
+static void NextAddress(void) {
+	if ((dopol & 0x80) && dopol != 0xFF)
+		dopol++;
+}
+
 static DECLFR(Namco_Read4800) {
-	uint8_t ret = IRAM[dopol & 0x7f];
-	/* Maybe I should call NamcoSoundHack() here? */
-	if (dopol & 0x80)
-		dopol = (dopol & 0x80) | ((dopol + 1) & 0x7f);
+	uint8_t ret;
+
+	/* Where channels are in their waves is in there too. */
+	if ((dopol & 0x40) && GameExpSound.Fill)
+		NamcoRun();
+	ret = IRAM[dopol & 0x7f];
+	NextAddress();
 	return ret;
 }
 
@@ -153,26 +160,6 @@ static DECLFW(Mapper19C0D8_write) {
 	DoNTARAMROM((A - 0xC000) >> 11, V);
 }
 
-static uint32_t FreqCache[8];
-static uint32_t EnvCache[8];
-static uint32_t LengthCache[8];
-
-static void FixCache(int a, int V) {
-	int w = (a >> 3) & 0x7;
-	switch (a & 0x07) {
-	case 0x00: FreqCache[w] &= ~0x000000FF; FreqCache[w] |= V; break;
-	case 0x02: FreqCache[w] &= ~0x0000FF00; FreqCache[w] |= V << 8; break;
-	case 0x04:
-		FreqCache[w] &= ~0x00030000; FreqCache[w] |= (V & 3) << 16;
-		/* something wrong here http://www.romhacking.net/forum/index.php?topic=21907.msg306903#msg306903 */
-		/* LengthCache[w] = (8 - ((V >> 2) & 7)) << 2; */
-		/* fix be like in https://github.com/SourMesen/Mesen/blob/cda0a0bdcb5525480784f4b8c71de6fc7273b570/Core/Namco163Audio.h#L61 */
-		LengthCache[w] = 256 - (V & 0xFC);
-		break;
-	case 0x07: EnvCache[w] = V & 0xF; break;
-	}
-}
-
 static DECLFW(Mapper19_write) {
 	A &= 0xF800;
 	if (A >= 0x8000 && A <= 0xb800)
@@ -180,17 +167,18 @@ static DECLFW(Mapper19_write) {
 	else
 		switch (A) {
 		case 0x4800:
-			if (dopol & 0x40) {
-				if (FSettings.SndRate) {
-					NamcoSoundHack();
-					GameExpSound.Fill = NamcoSound;
-					GameExpSound.HiFill = DoNamcoSoundHQ;
-				}
-				FixCache(dopol, V);
+			if (FSettings.SndRate) {
+				if (dopol & 0x40)
+					NamcoFillOn();
+				if (GameExpSound.Fill)
+					NamcoRun();
+			}
+			if ((dopol & 0x7f) == 0x7f && ((IRAM[0x7f] ^ V) & 0x70)) {
+				IRAM[0x7f] = V;
+				NewTurns();
 			}
 			IRAM[dopol & 0x7f] = V;
-			if (dopol & 0x80)
-				dopol = (dopol & 0x80) | ((dopol + 1) & 0x7f);
+			NextAddress();
 			break;
 		case 0xf800:
 			dopol = V; break;
@@ -203,7 +191,7 @@ static DECLFW(Mapper19_write) {
 			break;
 		case 0xE000:
 			if (((gorko ^ V) & 0x40) && FSettings.SndRate && GameExpSound.Fill)
-				NamcoSoundHack();
+				NamcoRun();
 			gorko = V & 0xC0;
 			PRG[0] = V & 0x3F;
 			SyncPRG();
@@ -225,44 +213,27 @@ static DECLFW(Mapper19_write) {
 		}
 }
 
-static int dwave = 0;
+/* States once had where a channel was in its wave in these, and now have this. */
+#define IN_IRAM 0xFFFFFFFF
+static uint32_t oldindex[8];
 
-static void NamcoSoundHack(void) {
-	int32_t z, a;
-	if (FSettings.soundq >= 1) {
-		DoNamcoSoundHQ();
-		return;
-	}
-	z = ((SOUNDTS << 16) / soundtsinc) >> 4;
-	a = z - dwave;
-	if (a) DoNamcoSound(&Wave[dwave], a);
-	dwave += a;
-}
+static int32_t vcount[8];	/* cycles until a channel's next turn */
 
-static void NamcoSound(int Count) {
-	int32_t z, a;
-	z = ((SOUNDTS << 16) / soundtsinc) >> 4;
-	a = z - dwave;
-	if (a) DoNamcoSound(&Wave[dwave], a);
-	dwave = 0;
-}
-
-static uint32_t PlayIndex[8];
-static int32_t vcount[8];
+/* Where the sound has got to, in cycles and in what is written: cycles too, or
+ * sixteenths of samples in low quality */
+static int32_t nmtime;
 static int32_t CVBC;
-
-#define TOINDEX        (16 + 1)
 
 static SFORMAT N106_SStateRegs[] =
 {
-	{ &PlayIndex[0], 4 | FCEUSTATE_RLSB, "IDX0" },
-	{ &PlayIndex[1], 4 | FCEUSTATE_RLSB, "IDX1" },
-	{ &PlayIndex[2], 4 | FCEUSTATE_RLSB, "IDX2" },
-	{ &PlayIndex[3], 4 | FCEUSTATE_RLSB, "IDX3" },
-	{ &PlayIndex[4], 4 | FCEUSTATE_RLSB, "IDX4" },
-	{ &PlayIndex[5], 4 | FCEUSTATE_RLSB, "IDX5" },
-	{ &PlayIndex[6], 4 | FCEUSTATE_RLSB, "IDX6" },
-	{ &PlayIndex[7], 4 | FCEUSTATE_RLSB, "IDX7" },
+	{ &oldindex[0], 4 | FCEUSTATE_RLSB, "IDX0" },
+	{ &oldindex[1], 4 | FCEUSTATE_RLSB, "IDX1" },
+	{ &oldindex[2], 4 | FCEUSTATE_RLSB, "IDX2" },
+	{ &oldindex[3], 4 | FCEUSTATE_RLSB, "IDX3" },
+	{ &oldindex[4], 4 | FCEUSTATE_RLSB, "IDX4" },
+	{ &oldindex[5], 4 | FCEUSTATE_RLSB, "IDX5" },
+	{ &oldindex[6], 4 | FCEUSTATE_RLSB, "IDX6" },
+	{ &oldindex[7], 4 | FCEUSTATE_RLSB, "IDX7" },
 	{ &vcount[0], 4 | FCEUSTATE_RLSB, "VCT0" },
 	{ &vcount[1], 4 | FCEUSTATE_RLSB, "VCT1" },
 	{ &vcount[2], 4 | FCEUSTATE_RLSB, "VCT2" },
@@ -275,126 +246,172 @@ static SFORMAT N106_SStateRegs[] =
 	{ 0 }
 };
 
-/* 16:15 */
-static void SyncHQ(int32_t ts) {
-	CVBC = ts;
+#define TURN 15
+#define CHANNELS (((IRAM[0x7F] >> 4) & 7) + 1)
+
+/* Channels get their turns one after another, the last one first. */
+static void NewTurns(void) {
+	int x;
+	for (x = 0; x < 8; x++)
+		vcount[x] = (8 - x) * TURN;
 }
 
-
-/* Things to do:
-	1        Read freq low
-	2        Read freq mid
-	3        Read freq high
-	4        Read envelope
-	...?
-*/
-
-/* What a channel gives, in the units of the high quality, where it is added twice a
- * cycle in halves. Channels take turns at the
- * output, which has only one of them at a time, so each is as loud as its share. Samples
- * are to both sides of 8. */
-static INLINE int32_t FetchDuff(uint32_t P, uint32_t at, int32_t channels) {
-	int32_t duff;
-	at = (IRAM[0x46 + (P << 3)] + at) & 0xFF;
-	duff = IRAM[at >> 1];
-	if (at & 1)
-		duff >>= 4;
-	return ((duff & 0xF) - 8) * (int32_t)EnvCache[P] * level / channels;
+/* From cycles to where they are written */
+static int32_t NamcoPos(int32_t time) {
+	if (FSettings.soundq >= 1)
+		return time;
+	return ((uint32_t)time << 16) / soundtsinc;
 }
 
-static void DoNamcoSoundHQ(void) {
-	int32_t P, V;
-	int32_t channels = ((IRAM[0x7F] >> 4) & 7) + 1;
-	int32_t cyclesuck = channels * 15;
-	int const off = !is210 && (gorko & 0x40);
+static void NamcoAdd(int32_t pos, int32_t end, int32_t amp) {
+	if (!amp || pos >= end)
+		return;
+	if (FSettings.soundq >= 1) {
+		amp = GetExpOutput(SND_N163, amp);
+		for (; pos < end; pos++)
+			WaveHi[pos] += amp;
+	} else {
+		int32_t last = end >> 4;
+		int32_t i = pos >> 4;
 
-	for (P = 7; P >= (7 - ((IRAM[0x7F] >> 4) & 7)); P--) {
-		if (!off && (IRAM[0x47 + (P << 3)] & 0xF)) {
-			uint32_t freq;
-			int32_t vco;
-			uint32_t lengo;
-			int32_t duff2;
+		amp = GetExpOutput(SND_N163, amp) / 16;
+		if (i == last) {
+			Wave[i] += amp * (end - pos);
+			return;
+		}
+		Wave[i] += amp * (16 - (pos & 15));
+		while (++i < last)
+			Wave[i] += amp * 16;
+		if (end & 15)
+			Wave[i] += amp * (end & 15);
+	}
+}
 
-			vco = vcount[P];
-			freq = FreqCache[P];
-			lengo = LengthCache[P];
+static void SetPhase(uint8_t *reg, uint32_t phase) {
+	reg[1] = phase;
+	reg[3] = phase >> 8;
+	reg[5] = phase >> 16;
+}
 
-			duff2 = GetExpOutput(SND_N163, FetchDuff(P, PlayIndex[P] >> TOINDEX, channels)) / 2;
-			for (V = CVBC << 1; V < (int)SOUNDTS << 1; V++) {
-				WaveHi[V >> 1] += duff2;
-				if (!vco) {
-					PlayIndex[P] += freq;
-					while ((PlayIndex[P] >> TOINDEX) >= lengo) PlayIndex[P] -= lengo << TOINDEX;
-					duff2 = GetExpOutput(SND_N163, FetchDuff(P, PlayIndex[P] >> TOINDEX, channels)) / 2;
-					vco = cyclesuck;
-				}
-				vco--;
+static void NamcoChannel(int P, int32_t end) {
+	uint8_t *reg = &IRAM[0x40 + (P << 3)];
+	int32_t channels = CHANNELS;
+	int32_t turn = channels * TURN;
+	int32_t time = nmtime + vcount[P];
+	int32_t pos = CVBC;
+	int32_t volume = (reg[7] & 15) * level;
+	uint32_t freq = reg[0] | (reg[2] << 8) | ((uint32_t)(reg[4] & 3) << 16);
+	uint32_t size = (uint32_t)(256 - (reg[4] & 0xFC)) << 16;
+	/* where it is in its wave, in 1/65536 of a sample */
+	uint32_t phase = reg[1] | (reg[3] << 8) | ((uint32_t)reg[5] << 16);
+
+	if (phase >= size)
+		phase %= size;
+
+	if (volume) {
+		uint32_t steps = freq ? (0x10000 / freq) : 0;
+		uint32_t rest = 0x10000 - steps * freq;
+
+		for (;;) {
+			uint32_t at = ((phase >> 16) + reg[6]) & 0xFF;
+			uint32_t part = phase & 0xFFFF;
+			uint32_t count;
+			int32_t amp, now, to;
+
+			if (at >= 0x80)		/* may be in these */
+				SetPhase(reg, phase);
+			/* Channels take turns at the output, which has only one of them at a
+			 * time, so each is as loud as its share. Samples are to both sides
+			 * of 8. In the units of the high quality. */
+			amp = (((IRAM[at >> 1] >> ((at & 1) << 2)) & 15) - 8) * volume / channels;
+
+			/* turns until the next sample */
+			now = end;
+			count = 0;
+			if (freq) {
+				count = (part < freq) ? (steps + (part < rest)) : ((0xFFFF - part) / freq + 1);
+				if ((at >> 4) == (uint32_t)(8 + P) && (at & 2) && (at & 15) < 12)
+					count = 1;	/* it's one of the phase, and changes with it */
+				now = time + (int32_t)(count - 1) * turn;
 			}
-			vcount[P] = vco;
+			if (now >= end) {
+				NamcoAdd(pos, NamcoPos(end), amp);
+				break;
+			}
+			to = NamcoPos(now);
+			NamcoAdd(pos, to, amp);
+			pos = to;
+			time = now + turn;
+			phase += count * freq;
+			if (phase >= size)
+				phase -= size;
 		}
 	}
-	CVBC = SOUNDTS;
+
+	if (time < end) {
+		int32_t count = (end - time + turn - 1) / turn;
+
+		phase = (phase + count * freq) % size;
+		time += count * turn;
+	}
+	SetPhase(reg, phase);
+	vcount[P] = time - end;
 }
 
+static void NamcoRun(void) {
+	int32_t end = SOUNDTS;
+	int P;
 
-static void DoNamcoSound(int32_t *WaveBuf, int Count) {
-	int P, V;
-	int32_t const channels = ((IRAM[0x7F] >> 4) & 7) + 1;
-	int const off = !is210 && (gorko & 0x40);
-	for (P = 7; P >= 7 - ((IRAM[0x7F] >> 4) & 7); P--) {
-		if (!off && (IRAM[0x47 + (P << 3)] & 0xF)) {
-			int32_t inc;
-			uint32_t freq;
-			int32_t vco;
-			uint32_t lengo;
-			int32_t duff2;
+	if (!FSettings.SndRate || end <= nmtime)
+		return;
+	if (is210 || !(gorko & 0x40))
+		for (P = 7; P >= 8 - CHANNELS; P--)
+			NamcoChannel(P, end);
+	nmtime = end;
+	CVBC = NamcoPos(end);
+}
 
-			vco = vcount[P];
-			freq = FreqCache[P];
-			lengo = LengthCache[P];
+/* Also when states are loaded, in low quality as well */
+static void SyncHQ(int32_t pos) {
+	CVBC = pos;
+	nmtime = (FSettings.soundq >= 1) ? pos : (int32_t)((soundtsinc * (uint32_t)pos) >> 16);
+}
 
-			if (!freq)
-				continue;
+static void NamcoSound(int Count) {
+	NamcoRun();
+	SyncHQ(Count);
+}
 
-			{
-				/* inc = (SndRate<<15) / (freq * 21477272 / (0x400000 * c * 45))
-				 *     = (SndRate * 2^37 * c * 45) / (freq * 21477272), in exact
-				 * 64-bit integer math. SndRate<=96000 so SndRate<<37 (<=1.3e16)
-				 * times c*45 (<=360) stays well within uint64. Verified
-				 * bit-identical to the old double form for every in-range
-				 * (int32) result across all rates/channels/frequencies; the only
-				 * divergence is at frequencies so low that inc overflows int32,
-				 * which was undefined behaviour in the double cast anyway and is
-				 * never reached by real N163 audio. No floating point. */
-				inc = (int32_t)((((uint64_t)FSettings.SndRate << 37) * (uint64_t)(channels * 45)) /
-						((uint64_t)freq * 21477272ULL));
-			}
-
-			duff2 = GetExpOutput(SND_N163, FetchDuff(P, PlayIndex[P], channels)) / 16;
-			for (V = 0; V < Count * 16; V++) {
-				if (vco >= inc) {
-					PlayIndex[P]++;
-					if (PlayIndex[P] >= lengo)
-						PlayIndex[P] = 0;
-					vco = (int32_t)((uint32_t)vco - (uint32_t)inc);
-					duff2 = GetExpOutput(SND_N163, FetchDuff(P, PlayIndex[P], channels)) / 16;
-				}
-				WaveBuf[V >> 4] += duff2;
-				vco = (int32_t)((uint32_t)vco + 0x8000);
-			}
-			vcount[P] = vco;
-		}
-	}
+static void NamcoFillOn(void) {
+	GameExpSound.Fill = NamcoSound;
+	GameExpSound.HiFill = NamcoRun;
 }
 
 static void SoundRestore(int version) {
+	int turns = 0, sound = 0;
 	int x;
-	for (x = 0x40; x < 0x80; x++)
-		FixCache(x, IRAM[x]);
-	/* Low quality counts in finer steps. */
-	for (x = 0; x < 8; x++)
-		if (FSettings.soundq >= 1 && (uint32_t)vcount[x] >= 8 * 15)
-			vcount[x] = 0;
+
+	for (x = 0; x < 8; x++) {
+		uint8_t *reg = &IRAM[0x40 + (x << 3)];
+
+		if (oldindex[x] != IN_IRAM) {
+			/* Low quality counted samples and high quality 1/131072 of them. */
+			SetPhase(reg, ((oldindex[x] < 256) ? oldindex[x] : ((oldindex[x] >> 17) & 0xFF)) << 16);
+			oldindex[x] = IN_IRAM;
+			turns = 1;
+		}
+		if (vcount[x] < 0 || vcount[x] > 8 * TURN)
+			turns = 1;
+		sound |= reg[7] & 15;
+	}
+	if (turns)
+		NewTurns();
+	x = CVBC;
+	if (x < 0 || x > (FSettings.soundq >= 1 ? 0xFFFF : 15))
+		x = 0;
+	SyncHQ(x);
+	if (sound && FSettings.SndRate)
+		NamcoFillOn();
 }
 
 static void Mapper19_StateRestore(int version) {
@@ -413,9 +430,9 @@ static void M19SC(void) {
 void Mapper19_ESI(void) {
 	GameExpSound.RChange = M19SC;
 	GameExpSound.HiSync = SyncHQ;
-	memset(vcount, 0, sizeof(vcount));
-	memset(PlayIndex, 0, sizeof(PlayIndex));
-	CVBC = 0;
+	memset(oldindex, 0xFF, sizeof(oldindex));
+	NewTurns();
+	nmtime = CVBC = 0;
 }
 
 void NSFN106_Init(void) {
@@ -437,7 +454,6 @@ void NSFN106_Init(void) {
 static int battery = 0;
 
 static void N106_Power(void) {
-	int x;
 	SetReadHandler(0x8000, 0xFFFF, CartBR);
 	SetWriteHandler(0x8000, 0xffff, Mapper19_write);
 	SetWriteHandler(0x4020, 0x5fff, Mapper19_write);
@@ -467,8 +483,6 @@ static void N106_Power(void) {
 		FCEU_dwmemset(WRAM, 0, 8192);
 		FCEU_dwmemset(IRAM, 0, 128);
 	}
-	for (x = 0x40; x < 0x80; x++)
-		FixCache(x, IRAM[x]);
 }
 
 static int32_t NamcoIRQAhead(void) {

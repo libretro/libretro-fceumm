@@ -2751,6 +2751,62 @@ static void test_levels(void)
    own_code = NULL;
 }
 
+/* Namco's sound RAM: $4800 at an address, and what is there to $00xx */
+static void n163(unsigned addr, unsigned data)
+{
+   store(0xF800, addr);
+   store(0x4800, data);
+}
+
+static void n163_read(unsigned addr, unsigned to)
+{
+   store(0xF800, addr);
+   op_abs(0xAD, 0x4800);
+   op(0x85, to);
+}
+
+static void n163_code(void)
+{
+   static const unsigned char regs[8] = { 0x00, 0x00, 0x00, 0x00, 0xF0, 0x00, 0x00, 0x05 };
+   unsigned i;
+   store(0xE000, 0x40);
+   n163(0x00, 0x5A);
+   store(0xF800, 0xFD);                         /* three more than there are */
+   for (i = 0; i < 6; i++)
+      store(0x4800, 0x11 + i);
+   n163_read(0x7F, 0x50);
+   n163_read(0x00, 0x51);
+   for (i = 0; i < 8; i++)
+      n163(0x78 + i, regs[i]);
+   store(0xE000, 0x00);
+   n163(0x7A, 0x10);                            /* a sample of 16 lasts 16 turns of 15 cycles */
+   wait_cycles(2000);
+   n163(0x7A, 0x00);
+   n163_read(0x7D, 0x52);
+   wait_cycles(2000);
+   n163_read(0x7D, 0x53);
+   n163(0x7B, 0x00);
+   n163(0x7D, 0x0C);
+   n163(0x7A, 0x10);
+   wait_cycles(400);
+   n163_read(0x7D, 0x54);
+   op_abs(0x4C, CODE + pc);
+}
+
+static void test_n163(void)
+{
+   static const case_t t = { "19: the sound RAM's address and phases", 19, -1, 2, 1, { { 0x0040, 0 } },
+      { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 };
+   int ok;
+   own_code = n163_code;
+   ok       = play(&t);
+   check(ok && ram(0x50) == 0x16 && ram(0x51) == 0x5A, "19: the sound RAM's address ends at $7F");
+   check(ok && ram(0x52) == 8 && ram(0x53) == 8 && ram(0x54) == 0x0D, "19: phases are in the sound RAM");
+   if (ok)
+      c.unload_game();
+   own_code = NULL;
+}
+
 int main(int argc, char **argv)
 {
    void *lib = LIB_OPEN(argc > 1 ? argv[1] : "./fceumm_libretro.so");
@@ -2794,6 +2850,7 @@ int main(int argc, char **argv)
    test_timing();
    test_regions();
    test_levels();
+   test_n163();
 
    c.deinit();
    remove(ROM_NAME);
