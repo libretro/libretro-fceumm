@@ -2650,6 +2650,28 @@ static void levels_code(void)
       op_abs(0x4C, loop);
       return;
    }
+   if (level_kind > 24)                         /* the VRC7's reset, test register and instruments */
+   {
+      static const unsigned char notes[6][3] = {
+         { 0x22, 0x18, 0xC0 }, { 0x22, 0x18, 0xC0 }, { 0x22, 0x18, 0xCF }, { 0x43, 0x16, 0x70 },
+         { 0x43, 0x16, 0xB0 }, { 0x43, 0x16, 0x20 } };
+      const unsigned char *note = notes[level_kind - 25];
+      store(0xE000, 0x40);
+      store(0xE000, 0x00);
+      if (level_kind == 26)
+         store(0xE000, 0x40);
+      if (level_kind == 27)
+         vrc7(0x0F, 0x01);
+      vrc7(0x30, note[2]);
+      vrc7(0x10, note[0]);
+      vrc7(0x20, note[1]);
+      if (level_kind == 25)
+         store(0xE000, 0x40);
+      if (level_kind == 26)
+         store(0xE000, 0x00);
+      op_abs(0x4C, CODE + pc);
+      return;
+   }
    if (level_kind > 14)                         /* Sunsoft's noise and envelopes */
    {
       static const unsigned char regs[9][6] = { /* $00, $06, $07, $08, $0B, $0D */
@@ -2686,7 +2708,7 @@ static void levels_code(void)
 static void test_levels(void)
 {
 #define LEVEL(name, mapper, submapper) { name, mapper, submapper, 2, 1, { { 0x0040, 0 } }, { X, X, X, X }, { X, X, X, X, X, X, X, X }, 0 }
-   static const case_t cases[25] = {
+   static const case_t cases[31] = {
       LEVEL("levels: a square at 15", 0, -1),
       LEVEL("levels: two of them", 0, -1),
       LEVEL("levels: a square at 1", 0, -1),
@@ -2711,18 +2733,25 @@ static void test_levels(void)
       LEVEL("levels: Sunsoft's envelope that holds low", 69, -1),
       LEVEL("levels: Sunsoft's with neither tone nor noise", 69, -1),
       LEVEL("levels: Sunsoft's register that isn't there", 69, -1),
-      LEVEL("levels: Sunsoft's amplifier with all it can get", 69, -1)
+      LEVEL("levels: Sunsoft's amplifier with all it can get", 69, -1),
+      LEVEL("levels: the VRC7 while it's reset", 85, -1),
+      LEVEL("levels: the VRC7 written to while it's reset", 85, -1),
+      LEVEL("levels: the VRC7 with its test register", 85, -1),
+      LEVEL("levels: the VRC7's instrument 7 at a low note", 85, -1),
+      LEVEL("levels: the VRC7's instrument 11 at a low note", 85, -1),
+      LEVEL("levels: the VRC7's instrument 2 at a low note", 85, -1)
    };
 #undef LEVEL
    /* by the formulas of the DACs, and then as they were measured */
-   static const double expected[25] = {
+   static const double expected[31] = {
       1.0, 1.732, 0.078, 2.905, 1.05, 0.96, 0.86, 2.10, 4.27, 6.84, 8.5, 1.71, 6.84, 0.0, 3.5,
-      0.83, 0.64, 0.87, 0.89, 0.0, 2.10, 0.0, 0.0, 0.86, 3.02
+      0.83, 0.64, 0.87, 0.89, 0.0, 2.10, 0.0, 0.0, 0.86, 3.02,
+      0.0, 0.0, 2.29, 1.64, 0.66, 0.83
    };
    double first = 1.0, turns = 0;
    unsigned i;
    own_code = levels_code;
-   for (level_kind = 0; level_kind < 25; level_kind++)
+   for (level_kind = 0; level_kind < 31; level_kind++)
    {
       double level, margin;
       int ok = play(&cases[level_kind]);

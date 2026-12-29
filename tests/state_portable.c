@@ -2,10 +2,11 @@
  * ROMs):
  *
  *   latch     a 16-bit register is stored low byte first (mapper 81)
- *   slots     the FM sound's slots hold no pointers and have one size
- *             whatever the machine (mapper 85)
- *   oldslots  a state whose slots are as a 32-bit build saved them before
- *             version 9901 goes on with the same sound
+ *   slots     the FM sound's state is in entries of one size with their low
+ *             bytes first, whatever the machine (mapper 85)
+ *   oldslots  a state that has the FM sound's slots as 64-bit builds saved
+ *             them before, or as 32-bit ones did before version 9901, goes on
+ *             with their notes
  *   smallchr  2 KiB of memory used as pattern tables repeats in them
  *             (mapper 218, which uses the nametables)
  *
@@ -40,13 +41,12 @@
 
 #define ROM_NAME    "state_portable_test.nes"
 #define SLOTS       12
-#define SLOT_WORDS  34
-#define OLD_WORDS   31
+#define OLD_WORDS_64 34
+#define OLD_WORDS_32 31
 
 /* ---- frontend ---- */
 
 static unsigned long picture[240][256];
-static unsigned long sound_hash;
 static int sound_peak;
 static int pixel_bytes = 2;
 
@@ -67,13 +67,9 @@ static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)
 static size_t audio_batch_cb(const int16_t *d, size_t frames)
 {
    size_t i;
-   for (i = 0; i < frames * 2; i++)
-   {
-      sound_hash = ((sound_hash ^ (unsigned short)d[i]) * 16777619UL)
-            & 0xFFFFFFFFUL;
-      if (i >= 2 && abs(d[i] - d[i - 2]) > sound_peak)
+   for (i = 2; i < frames * 2; i++)
+      if (abs(d[i] - d[i - 2]) > sound_peak)
          sound_peak = abs(d[i] - d[i - 2]);
-   }
    return frames;
 }
 
@@ -312,14 +308,12 @@ static int test_slots(void)
    fm_code();
    if (start_game(85, 10))
    {
-      e   = find_entry("SLOT", 0, &block);
-      bad = !e || get32(e + 4) != SLOTS * SLOT_WORDS * 4;
+      e   = find_entry("FMPH", SLOTS * 4, &block);
+      bad = !e || find_entry("SLOT", 0, &block);
       for (i = 0; i < SLOTS && !bad; i++)
-      {
-         const unsigned char *s = e + 8 + i * SLOT_WORDS * 4;
-         bad = get32(s + 17 * 4) || get32(s + 18 * 4) > 512
-            || get32(s + 19 * 4) || get32(s + 33 * 4);
-      }
+         bad = get32(e + 8 + i * 4) >= 0x80000UL;
+      for (i = 0; i < 4 && !bad; i++)   /* those of two channels go on */
+         bad = !get32(e + 8 + i * 4);
       if (bad)
          printf("FAIL: slots: they depend on the machine\n");
    }
@@ -327,57 +321,89 @@ static int test_slots(void)
    return bad;
 }
 
-static unsigned long sound_after_load(size_t size)
+/* How loud it goes on, by the largest step from one sample to the next. */
+static int peak_after_load(size_t size)
 {
    run_frames(25);
    if (!c.unserialize(state, size))
-      return 0;
-   sound_hash = 2166136261UL;
+      return -1;
    sound_peak = 0;
    run_frames(30);
-   return sound_hash;
+   return sound_peak;
+}
+
+/* Puts the slots of an old state, all in one mode and as loud as they can be, in the
+ * place of what there is now. Those of the first two channels are at some phase.
+ * Returns the size of the state. */
+static size_t make_old(unsigned words, unsigned long mode)
+{
+   static const char names[][5] = { "SOFF", "FMCN", "FMLA", "FMPO", "FMCL", "FMVI",
+      "FMTR", "FMPH", "FMOU", "FMST", "FMLE", "FMTE" };
+   unsigned const phase = words == OLD_WORDS_64 ? 20 : 18;
+   size_t size = state_size;
+   unsigned i;
+   for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+   {
+      unsigned char *block, *e = find_entry(names[i], 0, &block);
+      unsigned long old, now;
+      if (!e)
+         return 0;
+      old = 8 + get32(e + 4);
+      now = strcmp(names[i], "FMPH") ? 0 : 8 + SLOTS * 4 * (unsigned long)words;
+      memmove(e + now, e + old, state + size - (e + old));
+      put32(block, get32(block) + now - old);
+      put32(state + 4, get32(state + 4) + now - old);
+      size       = size + now - old;
+      state_size = size;
+      if (now)
+      {
+         unsigned k;
+         memcpy(e, "SLOT", 4);
+         put32(e + 4, now - 8);
+         memset(e + 8, 0, now - 8);
+         for (k = 0; k < SLOTS; k++)
+         {
+            unsigned char *slot = e + 8 + k * words * 4;
+            put32(slot + phase * 4, 0x1000UL * (k + 1));
+            put32(slot + (phase + 9) * 4, mode);
+         }
+      }
+   }
+   put32(state + 8, words == OLD_WORDS_64 ? 9901 : 9900);
+   return size;
 }
 
 static int test_oldslots(void)
 {
-   const unsigned cut = SLOTS * (SLOT_WORDS - OLD_WORDS) * 4;
-   unsigned char *e, *block;
-   int i, bad = 1;
-   fm_code();
-   if (start_game(85, 10) && (e = find_entry("SLOT",
-               SLOTS * SLOT_WORDS * 4, &block)) != NULL)
+   static const unsigned words[2] = { OLD_WORDS_64, OLD_WORDS_32 };
+   static const unsigned short one = 1;
+   int i, bad = 0;
+   /* Such builds stored words their own way, which is left to little-endian. */
+   if (!*(const unsigned char *)&one)
+      return 0;
+   for (i = 0; i < 4 && !bad; i++)
    {
-      unsigned long want = sound_after_load(state_size);
-      int peak           = sound_peak;
-      unsigned char *in  = e + 8;
-      unsigned char *out = e + 8;
-      unsigned char *end = in + SLOTS * SLOT_WORDS * 4;
-      static const unsigned short one = 1;
-      const int little   = *(const unsigned char *)&one;
-
-      /* Such a build stored words its own way; there, this state would
-       * hold every other word so too, which is left to little-endian. */
-      if (!little)
+      int const held = !(i & 1);        /* or finished */
+      int peak = -1;
+      fm_code();
+      bad = 1;
+      if (start_game(85, 10))
       {
-         stop_game();
-         return 0;
+         unsigned char *larger = (unsigned char *)realloc(state, state_size + 4096);
+         if (larger)
+         {
+            size_t size;
+            state = larger;
+            size  = make_old(words[i >> 1], held ? 3 : 6);
+            if (size)
+               peak = peak_after_load(size);
+            bad = held ? peak < 20000 : peak < 0 || peak > 5000;
+         }
       }
-      for (i = 0; i < SLOTS; i++, in += SLOT_WORDS * 4, out += OLD_WORDS * 4)
-      {
-         memmove(out, in, 17 * 4);
-         put32(out + 17 * 4, 0xDEADBEEFUL);
-         memmove(out + 18 * 4, in + 20 * 4, 13 * 4);
-      }
-      memmove(out, end, state + state_size - end);
-      put32(e + 4, SLOTS * OLD_WORDS * 4);
-      put32(block, get32(block) - cut);
-      put32(state + 4, get32(state + 4) - cut);
-      put32(state + 8, 9900);
-      bad = peak < 50 || sound_after_load(state_size - cut) != want;
+      stop_game();
    }
    if (bad)
       printf("FAIL: oldslots: the sound does not go on\n");
-   stop_game();
    return bad;
 }
 

@@ -49,14 +49,6 @@ int32_t GetExpOutput(int channel, int32_t in);
 
 typedef struct {
 	void (*Fill)(int Count);	/* Low quality ext sound. */
-
-	/* NeoFill is for sound devices that are emulated in a more
-		high-level manner(VRC7) in HQ mode.  Interestingly,
-		this device has slightly better sound quality(updated more
-		often) in lq mode than in high-quality mode.  Maybe that
-		should be fixed. :)
-	*/
-	void (*NeoFill)(int32_t *WaveBuf, int Count);
 	void (*HiFill)(void);
 	void (*HiSync)(int32_t ts);
 	void (*StateLoaded)(void);

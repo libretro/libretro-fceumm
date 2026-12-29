@@ -217,9 +217,6 @@ int32_t NeoFilterSound(int32_t *in, int32_t *out, uint32_t inlen, int32_t *lefto
 		*leftover = NCOEFFS + 1;
 	}
 
-	if (GameExpSound.NeoFill)
-		GameExpSound.NeoFill(outsave, count);
-
 	SexyFilter(outsave, outsave, count);
 	if (FSettings.lowpass)
 		SexyFilter2(outsave, count);
