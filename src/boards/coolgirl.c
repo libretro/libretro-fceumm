@@ -2273,7 +2273,8 @@ static void COOLGIRL_Close(void) {
 
 static void COOLGIRL_Restore(int version) {
 	COOLGIRL_Sync();
-	lreset = 0;
+	if (lreset > timestampbase + timestamp)
+		lreset = 0;
 }
 
 #define ExState(var, varname) AddExState(&var, sizeof(var), 0, varname)

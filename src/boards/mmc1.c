@@ -193,7 +193,10 @@ static void MMC1_Restore(int version) {
 	MMC1MIRROR();
 	MMC1CHR();
 	MMC1PRG();
-	lreset = 0;			/* timestamp(base) is not stored in save states. */
+	/* Both the time and lreset are in the state. Only a state without
+	 * lreset can leave one that is still to come. */
+	if (lreset > timestampbase + timestamp)
+		lreset = 0;
 }
 
 static void MMC1CMReset(void) {
